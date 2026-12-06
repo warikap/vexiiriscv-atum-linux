@@ -1,0 +1,7 @@
+78af58027bddab48c7e4ffdb0f555ce5  altera_avalon_new_sdram_controller.qprs
+9698eb8a7b5ea18e067e307f42bdb007  altera_avalon_new_sdram_controller_hw.tcl
+4f43983523000edab3ceb0ede63c8927  em_altera_sodimm.pl
+60ed8acabaebefac7d828c387e9a78ef  em_new_sdram_controller.pl
+f98a1b8dbf613ed3f1e5a634c9b779d7  em_sdram.pm
+0be1fdb0b2b7a636574cb3bc04615a4d  em_sdram_qsys.pm
+d8ad265abe6ab3c60e9981941bf4bec8  generate_rtl.pl

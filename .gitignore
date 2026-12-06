@@ -1,0 +1,42 @@
+# Yocto / kas
+build/
+poky/
+sstate-cache/
+downloads/
+
+# Quartus (project dir = FPGA_TOP inside each hw project, revisions)
+hw/AtumVexii/atum_vexii/
+hw/*/rev/
+db/
+incremental_db/
+qdb/
+tmp-clearbox/
+output_files/
+*.qws
+*.log
+*.rpt
+*.summary
+
+# VexiiRiscv upstream (fetched at pinned SHA), sbt outputs
+# (the generated netlist hw/ip/vexii/rtl/*.v IS committed)
+hw/ip/vexii/VexiiRiscv/
+hw/ip/vexii/build/
+
+# build outputs
+hw/sim/build/
+hw/bootrom/build/
+hw/bootrom/examples/*/build/
+hw/bootrom/examples/*/*.bin
+sw/*/build/
+sw/*/upstream/
+
+# Python
+__pycache__/
+
+# Altera SDR SDRAM controller IP: Intel files, copied by the user from a
+# Quartus installation (see hw/ip/altera_avalon_new_sdram_controller/README.md);
+# they must not be redistributed, so they never go into this repository
+hw/ip/altera_avalon_new_sdram_controller/*
+!hw/ip/altera_avalon_new_sdram_controller/README.md
+!hw/ip/altera_avalon_new_sdram_controller/original.md5
+!hw/ip/altera_avalon_new_sdram_controller/apply_local_changes.py
