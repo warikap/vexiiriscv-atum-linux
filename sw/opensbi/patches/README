@@ -1,0 +1,15 @@
+Patches applied with 'git am' on top of upstream OpenSBI at OSBI_SHA (v1.4),
+see ../Makefile, target 'patch'.
+
+0001, 0002: upstream commits d1dad07c and 92e8affb (OpenSBI v1.5), needed
+to link with the bare-metal riscv64-unknown-elf binutils 2.42 (Ubuntu):
+no --exclude-libs, no .dynsym section without -pie.
+
+0003: upstream commit 8536a351 (OpenSBI v1.9), syscon regmap fix: in v1.4
+the syscon regmap sets reg_stride = reg_io_width * 8 (bits instead of
+bytes), so with reg-io-width = 4 every offset that is not a multiple of 32
+fails regmap_reg_valid() and a syscon-reboot write is silently dropped
+(the hart just hangs). The Atum A3 Nano reboot register (output PIO data,
+offset 0x0, see sw/dts) is not affected by the bug, the patch is kept
+so that any other syscon offset works too. Applied in both builds: here
+and in Yocto (meta-atum-vexii/recipes-bsp/opensbi/opensbi_%.bbappend).

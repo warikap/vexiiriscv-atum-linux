@@ -1,0 +1,115 @@
+###################################################################
+#
+# VexiiRiscv SoC on the Terasic Atum A3 Nano (Agilex 3, Quartus Pro)
+#
+# Main targets (see ../common/quartus.mk): project, qsys, syn, fit, sta,
+# asm, fpga, program, quartus, tmpclean, clean, distclean.
+#
+# Local targets:
+#   synth-check  check the synthesis report: no Ram_1w_1ra memory of the
+#                VexiiRiscv netlist (asynchronous read, ram_1ra in
+#                ../ip/vexii/src/vexii_rams.v) in block RAM; MLAB or logic
+#                (bit-blasted) are accepted, all 11 instances must be found
+#                (scripts/synth_check.sh; prerequisite of the fitter;
+#                SYNTH_CHECK_STRICT=1 also requires all of them in MLAB)
+#   rom-check    check that the boot memory of the built design holds
+#                BOOTROM_HEX (scripts/rom_check.sh; after asm, prerequisite
+#                of the copy to rev/)
+#
+# Build settings (command line or environment; a change regenerates the
+# Platform Designer system through the content stamp sys_config.txt):
+#   SYS_HZ         system clock in Hz (IOPLL outclk0, clock_rate of the
+#                  SDRAM controller and the UART), default 125000000
+#   DRAM_PHASE_PS  phase of the DRAM_CLK PLL output against the system
+#                  clock in ps (negative: DRAM_CLK earlier), see
+#                  src/constr/sdram.sdc for the derivation
+#   BOOTROM_HEX    boot ROM image (Intel HEX, 32-bit words), copied into
+#                  the project directory as bootrom.hex
+#
+###################################################################
+
+# FPGA settings
+FPGA_FAMILY = "Agilex 3"
+FPGA_DEVICE = A3CZ135BB18AE7S
+FPGA_TOP = atum_vexii
+
+# project directory (see ../common/quartus.mk); every per-build file below
+# lives in it, so builds with other settings can run side by side, e.g.
+#   make PROJ_DIR=build/p-3000 DRAM_PHASE_PS=-3000 asm
+PROJ_DIR ?= $(FPGA_TOP)
+
+# system clock and DRAM_CLK phase
+SYS_HZ ?= 125000000
+DRAM_PHASE_PS ?= -6800
+
+# boot ROM image (built by ../bootrom) and its private copy read by synthesis
+BOOTROM_HEX ?= ../bootrom/bootrom.hex
+BOOTROM_COPY = $(PROJ_DIR)/bootrom.hex
+
+# files (the boot ROM copy is listed so that a new image reruns synthesis)
+SYN_FILES = src/rtl/atum_vexii.v $(BOOTROM_COPY)
+SDC_FILES = src/constr/timing.sdc src/constr/sdram.sdc
+PIN_TCL = src/constr/pins.tcl
+QSF_EXTRA = src/constr/settings.tcl src/constr/sdram_io.tcl
+
+# Platform Designer system
+QSYS_TCL = src/qsys/system.tcl
+QSYS_NAME = atum_soc
+IP_SEARCH_PATHS = ../ip/vexii ../ip/altera_avalon_new_sdram_controller
+SYS_CONFIG = $(PROJ_DIR)/sys_config.txt
+QSYS_DEPS = $(wildcard ../ip/vexii/rtl/*.v ../ip/vexii/src/*.v) \
+	$(wildcard ../ip/altera_avalon_new_sdram_controller/*.pm ../ip/altera_avalon_new_sdram_controller/*.pl) \
+	$(SYS_CONFIG)
+
+# settings read by src/qsys/system.tcl (Tcl globals, see QSYS_VARS in
+# ../common/quartus.mk; exported as well for other tools)
+BOOTROM_INIT = bootrom.hex
+QSYS_VARS = SYS_HZ DRAM_PHASE_PS BOOTROM_INIT
+export SYS_HZ DRAM_PHASE_PS BOOTROM_INIT
+
+include ../common/quartus.mk
+
+.PHONY: synth-check FORCE
+
+FORCE:
+
+# content stamps: rewritten only when the content differs, so their mtime
+# changes only with the content (GNU make rechecks it after the recipe)
+SYS_CONFIG_TEXT = SYS_HZ=$(SYS_HZ) DRAM_PHASE_PS=$(DRAM_PHASE_PS) BOOTROM_INIT=$(BOOTROM_INIT)
+
+$(SYS_CONFIG): FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(SYS_CONFIG_TEXT)' | cmp -s - $@ 2>/dev/null || echo '$(SYS_CONFIG_TEXT)' > $@
+
+$(BOOTROM_HEX):
+	@echo "ERROR: $(BOOTROM_HEX) not found, build it with 'make -C ../bootrom'"; exit 1
+
+$(BOOTROM_COPY): FORCE | $(BOOTROM_HEX)
+	@mkdir -p $(dir $@)
+	@cmp -s $(BOOTROM_HEX) $@ 2>/dev/null || cp $(BOOTROM_HEX) $@
+
+# the project lists the copy, the system generation looks for it
+$(PROJECT_STAMP): | $(BOOTROM_COPY)
+$(QSYS_STAMP): | $(BOOTROM_COPY)
+
+# synthesis gate: no Ram_1w_1ra in block RAM (see the header)
+SYNTH_CHECK_OK = $(PROJ_DIR)/synth_check.ok
+
+synth-check: $(SYNTH_CHECK_OK)
+
+$(SYNTH_CHECK_OK): $(SYN_STAMP) scripts/synth_check.sh
+	sh scripts/synth_check.sh $(PROJ_DIR)/output_files/$(FPGA_TOP).syn.rpt $@
+
+$(FIT_STAMP): $(SYNTH_CHECK_OK)
+
+# boot ROM check of the built design: a .sof goes to rev/ only with it
+ROM_CHECK_OK = $(PROJ_DIR)/rom_check.ok
+
+.PHONY: rom-check
+rom-check: $(ROM_CHECK_OK)
+
+$(ROM_CHECK_OK): $(SOF_FILE) $(BOOTROM_COPY) $(BOOTROM_HEX) scripts/rom_check.sh
+	sh scripts/rom_check.sh $(PROJ_DIR)/output_files/$(FPGA_TOP).syn.rpt $(SYN_STAMP) \
+		$(BOOTROM_COPY) $(BOOTROM_HEX) $@
+
+$(REV_STAMP): $(ROM_CHECK_OK)

@@ -43,9 +43,46 @@ md5sum -c original.md5
 
 ## Local changes
 
-None in this stage: the IP is used as copied. Later stages of this
-repository change `em_sdram_qsys.pm` and add a script that makes the
-changes (see the README.md of the IP directory in the latest commit).
+The project changes `em_sdram_qsys.pm` (the Perl
+generator of the controller RTL) in two places, marked `LOCAL PATCH` in
+the result:
+
+1. **State `M_WAIT`** (the variant without shared tri-state pins): when
+   the wait after an ACTIVATE ends and the next state is the WRITE state
+   `M_WR`, the DQ output enable `oe` is switched on in that cycle, one
+   clock cycle before the WRITE. The write data register already holds
+   the data the WRITE drives, and the bus is idle (a write never follows
+   read data without PRECHARGE + ACTIVATE).
+2. **State `M_OPEN`**: `oe` follows `~active_rnw`, so the DQ drivers stay
+   on while a row opened for writing waits there, and a WRITE issued from
+   this state (same row, no new ACTIVATE) also has its output enable one
+   cycle ahead. A row opened for writing never has read data on the bus.
+
+Why: the output enable path of the Agilex 3 HVIO buffers is much slower
+than the data path (about 5.72 ns oe -> pad against 2.66 ns for the
+data), so with `oe` switched in the WRITE cycle itself the DQ setup time
+of the SDRAM was missed by about 1.1 ns at 125 MHz. With `oe` one cycle
+earlier, `hw/AtumVexii/src/constr/sdram.sdc` sets a multicycle setup of 2
+for the `oe` -> DQ paths, which then have about +6.9 ns slack. The
+SDRAM simulation (`make -C hw/sim/sdram e24`) checks that every WRITE
+finds `oe` already on and that DQ never sees a conflict.
+
+`apply_local_changes.py` (own code, BSD-3-Clause, no code of the IP in
+it) makes both changes. It checks the md5 sum of the copied
+`em_sdram_qsys.pm` against `original.md5`, edits the file by locating the
+two states and the statements by their state and signal names, and
+checks the md5 sum of the result against the file used in this project;
+on any mismatch it stops with an error and writes nothing:
+
+```
+cd hw/ip/altera_avalon_new_sdram_controller
+python3 apply_local_changes.py --check     # dry run
+python3 apply_local_changes.py
+```
+
+With a copy from another release (md5 differs) make the two changes by
+hand as described above and check the result with the simulation and the
+timing report of the build.
 
 The generated controller RTL needs `QUARTUS_ROOTDIR` (exported by
 `hw/common/quartus.mk`): the component sources helper scripts of the

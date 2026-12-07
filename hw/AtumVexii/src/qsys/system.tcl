@@ -1,0 +1,260 @@
+#------------------------------------------------------------------
+# atum_soc - Platform Designer system of the VexiiRiscv SoC on the
+# Terasic Atum A3 Nano (Agilex 3, A3CZ135BB18AE7S)
+#
+# Run by qsys-script inside the Quartus project directory (QSYS_TCL in
+# ../../Makefile, see ../../../common/quartus.mk); writes atum_soc.qsys.
+# Settings come from ../../Makefile as Tcl globals (QSYS_VARS, see env_or):
+#   SYS_HZ         system clock in Hz (default 125000000)
+#   DRAM_PHASE_PS  phase of the DRAM_CLK PLL output against the system
+#                  clock in ps, negative = DRAM_CLK earlier (default -6800,
+#                  see ../constr/sdram.sdc)
+#   BOOTROM_INIT   boot ROM init file name, relative to the project
+#                  directory (default bootrom.hex)
+#
+# Single clock domain: every component runs on the IOPLL outclk0
+# (SYS_HZ, 0 deg). outclk1 (same frequency, DRAM_PHASE_PS) is exported
+# and only clocks the DDIO output register (dram_clk_out, altera_gpio)
+# that forwards the clock to the DRAM_CLK pin; the GPIO clock and data
+# inputs are conduits, so the wiring is in the top level
+# (../rtl/atum_vexii.v).
+#
+#   pll       altera_iopll           refclk CLOCK0_50 (50 MHz), outclk0
+#                                    system clock, outclk1 DRAM_CLK
+#   clk       altera_clock_bridge    system clock fan-out, out_clk_1
+#                                    exported (top level logic)
+#   rst       altera_reset_bridge    active-low reset from the top level
+#                                    (KEY[0], PLL locked, Reset Release,
+#                                    soft reset), synchronous release
+#   rr        altera_s10_user_rst_clkgate  Reset Release IP (ninit_done)
+#   cpu       vexii_axi              VexiiRiscv SoC netlist
+#   rom       intel_onchip_memory    32 KiB @ 0x0000_0000 (pBus), writable
+#                                    (the boot ROM keeps .bss and its stack
+#                                    there), initialised from BOOTROM_INIT
+#   uart      altera_16550_uart      @ 0x9200_0000 (pBus), FIFO on,
+#                                    PD IRQ 0 = PLIC source 1
+#   pio_in    altera_avalon_pio      @ 0x9400_0000, 3 inputs
+#                                    {KEY[1], SW[1:0]}
+#   pio_out   altera_avalon_pio      @ 0x9401_0000, 4 outputs
+#                                    {soft reset, LED[3:1]}
+#   sdram     altera_avalon_new_sdram_controller, 64 MiB @ 0x8000_0000
+#                                    (mBus AXI4 -> Avalon)
+#   dram_clk_out altera_gpio         1-bit DDIO output for DRAM_CLK
+#------------------------------------------------------------------
+package require -exact qsys 26.3
+
+# A setting comes from a Tcl global of the same name, set before this
+# script by 'qsys-script --cmd' (QSYS_VARS in ../../../common/quartus.mk);
+# the environment is only a fallback: the Tcl interpreter of qsys-script
+# exposes just a few environment variables (HOME, USER, QUARTUS_ROOTDIR,
+# ...) in ::env, so an exported make variable never arrives there.
+proc env_or {name default} {
+    if {[info exists ::$name] && [string length [set ::$name]] > 0} {
+        return [set ::$name]
+    }
+    if {[info exists ::env($name)] && [string length $::env($name)] > 0} {
+        return $::env($name)
+    }
+    return $default
+}
+
+set SYS_HZ        [env_or SYS_HZ 125000000]
+set DRAM_PHASE_PS [env_or DRAM_PHASE_PS -6800]
+set BOOTROM_INIT  [env_or BOOTROM_INIT bootrom.hex]
+set SYS_MHZ       [expr {$SYS_HZ / 1.0e6}]
+
+puts "atum_soc: SYS_HZ=$SYS_HZ DRAM_PHASE_PS=$DRAM_PHASE_PS BOOTROM_INIT=$BOOTROM_INIT"
+
+create_system atum_soc
+set_project_property DEVICE_FAMILY "Agilex 3"
+set_project_property DEVICE A3CZ135BB18AE7S
+
+#------------------------------------------------------------------
+# Clock: IOPLL, 50 MHz reference, two outputs of the same frequency
+#------------------------------------------------------------------
+add_instance pll altera_iopll
+set_instance_parameter_value pll gui_reference_clock_frequency 50.0
+set_instance_parameter_value pll gui_operation_mode direct
+set_instance_parameter_value pll gui_use_locked 1
+set_instance_parameter_value pll gui_number_of_clocks 2
+set_instance_parameter_value pll gui_output_clock_frequency0 $SYS_MHZ
+set_instance_parameter_value pll gui_ps_units0 ps
+set_instance_parameter_value pll gui_phase_shift0 0.0
+set_instance_parameter_value pll gui_output_clock_frequency1 $SYS_MHZ
+set_instance_parameter_value pll gui_ps_units1 ps
+set_instance_parameter_value pll gui_phase_shift1 $DRAM_PHASE_PS
+add_interface refclk clock sink
+set_interface_property refclk EXPORT_OF pll.refclk
+add_interface pll_reset reset sink
+set_interface_property pll_reset EXPORT_OF pll.reset
+add_interface pll_locked conduit end
+set_interface_property pll_locked EXPORT_OF pll.locked
+add_interface dram_clk clock source
+set_interface_property dram_clk EXPORT_OF pll.outclk1
+
+# system clock fan-out; the rate propagates from the PLL (clock_rate of
+# the SDRAM controller and the UART)
+add_instance clk altera_clock_bridge
+set_instance_parameter_value clk NUM_CLOCK_OUTPUTS 2
+add_connection pll.outclk0 clk.in_clk
+add_interface sys_clk clock source
+set_interface_property sys_clk EXPORT_OF clk.out_clk_1
+
+#------------------------------------------------------------------
+# Reset
+#------------------------------------------------------------------
+add_instance rst altera_reset_bridge
+set_instance_parameter_value rst ACTIVE_LOW_RESET 1
+set_instance_parameter_value rst SYNCHRONOUS_EDGES deassert
+set_instance_parameter_value rst NUM_RESET_OUTPUTS 1
+add_connection clk.out_clk rst.clk
+add_interface reset reset sink
+set_interface_property reset EXPORT_OF rst.in_reset
+
+# Reset Release IP: ninit_done is high until the device is in user mode
+# (altera_s10_user_rst_clkgate: the catalog marks intel_user_rst_clkgate,
+# used by the blinky example, as no longer active)
+add_instance rr altera_s10_user_rst_clkgate
+add_interface ninit_done conduit end
+set_interface_property ninit_done EXPORT_OF rr.ninit_done
+
+#------------------------------------------------------------------
+# Core
+#------------------------------------------------------------------
+add_instance cpu vexii_axi
+add_connection clk.out_clk cpu.clock
+add_connection rst.out_reset cpu.reset
+
+#------------------------------------------------------------------
+# pBus (m_axi_periph)
+#------------------------------------------------------------------
+# boot ROM: on-chip RAM with init file (copyInitFile 0: synthesis reads
+# the file from the project directory, so a new image needs no new
+# Platform Designer generation)
+add_instance rom intel_onchip_memory
+set_instance_parameter_value rom interfaceType 0
+set_instance_parameter_value rom dataWidth 32
+set_instance_parameter_value rom memorySize 32768
+set_instance_parameter_value rom writable 1
+set_instance_parameter_value rom dualPort 0
+set_instance_parameter_value rom blockType AUTO
+set_instance_parameter_value rom initMemContent 1
+set_instance_parameter_value rom useNonDefaultInitFile 1
+set_instance_parameter_value rom initializationFileName $BOOTROM_INIT
+set_instance_parameter_value rom copyInitFile 0
+add_connection clk.out_clk rom.clk1
+add_connection rst.out_reset rom.reset1
+add_connection cpu.m_axi_periph rom.s1
+set_connection_parameter_value cpu.m_axi_periph/rom.s1 baseAddress 0x00000000
+
+# console UART: 16550 compatible, FIFO on (32 bytes), no hardware flow
+# control (CTS/RTS not wired on the board), level interrupt
+add_instance uart altera_16550_uart
+set_instance_parameter_value uart FIFO_MODE 1
+set_instance_parameter_value uart FIFO_DEPTH 32
+set_instance_parameter_value uart FIFO_HWFC 0
+set_instance_parameter_value uart FIFO_SWFC 0
+set_instance_parameter_value uart DMA_EXTRA 0
+add_connection clk.out_clk uart.clock
+add_connection rst.out_reset uart.reset_sink
+add_connection cpu.m_axi_periph uart.avalon_slave
+set_connection_parameter_value cpu.m_axi_periph/uart.avalon_slave baseAddress 0x92000000
+add_connection cpu.irq uart.irq_sender
+set_connection_parameter_value cpu.irq/uart.irq_sender irqNumber 0
+add_interface uart_serial conduit end
+set_interface_property uart_serial EXPORT_OF uart.RS_232_Serial
+add_interface uart_modem conduit end
+set_interface_property uart_modem EXPORT_OF uart.RS_232_Modem
+
+# inputs {KEY[1], SW[1:0]} (synchronised in the top level)
+add_instance pio_in altera_avalon_pio
+set_instance_parameter_value pio_in direction Input
+set_instance_parameter_value pio_in width 3
+set_instance_parameter_value pio_in generateIRQ 0
+set_instance_parameter_value pio_in captureEdge 0
+add_connection clk.out_clk pio_in.clk
+add_connection rst.out_reset pio_in.reset
+add_connection cpu.m_axi_periph pio_in.s1
+set_connection_parameter_value cpu.m_axi_periph/pio_in.s1 baseAddress 0x94000000
+add_interface pio_in conduit end
+set_interface_property pio_in EXPORT_OF pio_in.external_connection
+
+# outputs: [2:0] LED[3:1] (1 = on), [3] soft reset request (rising edge)
+add_instance pio_out altera_avalon_pio
+set_instance_parameter_value pio_out direction Output
+set_instance_parameter_value pio_out width 4
+set_instance_parameter_value pio_out resetValue 0
+add_connection clk.out_clk pio_out.clk
+add_connection rst.out_reset pio_out.reset
+add_connection cpu.m_axi_periph pio_out.s1
+set_connection_parameter_value cpu.m_axi_periph/pio_out.s1 baseAddress 0x94010000
+add_interface pio_out conduit end
+set_interface_property pio_out EXPORT_OF pio_out.external_connection
+
+#------------------------------------------------------------------
+# mBus (m_axi_mem): SDR SDRAM controller
+# ISSI IS42VM32160G-6 (x32, 8K rows x 512 columns x 4 banks), speed
+# grade -6 timings in ns (the IP converts them with the clock rate)
+#------------------------------------------------------------------
+add_instance sdram altera_avalon_new_sdram_controller
+set_instance_parameter_value sdram model custom
+set_instance_parameter_value sdram dataWidth 32
+set_instance_parameter_value sdram rowWidth 13
+set_instance_parameter_value sdram columnWidth 9
+set_instance_parameter_value sdram numberOfBanks 4
+set_instance_parameter_value sdram numberOfChipSelects 1
+set_instance_parameter_value sdram casLatency 3
+set_instance_parameter_value sdram TRCD 18.0
+set_instance_parameter_value sdram TRP 18.0
+set_instance_parameter_value sdram TRFC 80.0
+set_instance_parameter_value sdram TWR 15.0
+set_instance_parameter_value sdram TAC 5.5
+set_instance_parameter_value sdram TMRD 2
+# refresh period in us: 7.8 (not 7.8125) keeps the interval below 64 ms / 8K
+# after the IP rounds it to clock cycles
+set_instance_parameter_value sdram refreshPeriod 7.8
+set_instance_parameter_value sdram powerUpDelay 100.0
+set_instance_parameter_value sdram initRefreshCommands 2
+set_instance_parameter_value sdram initNOPDelay 0.0
+set_instance_parameter_value sdram registerDataIn true
+set_instance_parameter_value sdram pinsSharedViaTriState false
+set_instance_parameter_value sdram generateSimulationModel false
+add_connection clk.out_clk sdram.clk
+add_connection rst.out_reset sdram.reset
+add_connection cpu.m_axi_mem sdram.s1
+set_connection_parameter_value cpu.m_axi_mem/sdram.s1 baseAddress 0x80000000
+add_interface sdram conduit end
+set_interface_property sdram EXPORT_OF sdram.wire
+
+#------------------------------------------------------------------
+# DRAM_CLK: DDIO output register (clock forwarding), clocked by outclk1
+#------------------------------------------------------------------
+add_instance dram_clk_out altera_gpio
+set_instance_parameter_value dram_clk_out PIN_TYPE_GUI Output
+set_instance_parameter_value dram_clk_out SIZE 1
+set_instance_parameter_value dram_clk_out gui_io_reg_mode DDIO
+add_interface dram_clk_out_ck conduit end
+set_interface_property dram_clk_out_ck EXPORT_OF dram_clk_out.ck
+add_interface dram_clk_out_din conduit end
+set_interface_property dram_clk_out_din EXPORT_OF dram_clk_out.din
+add_interface dram_clk_out_pad conduit end
+set_interface_property dram_clk_out_pad EXPORT_OF dram_clk_out.pad_out
+
+#------------------------------------------------------------------
+# Fail the script (non-zero exit of qsys-script) on any validation error
+#------------------------------------------------------------------
+set n_err 0
+foreach m [validate_system] {
+    puts "VALIDATION: $m"
+    if {[string match "Error*" $m]} { incr n_err }
+}
+if {$n_err > 0} {
+    error "atum_soc: $n_err validation error(s)"
+}
+
+puts "atum_soc: pll outclk0 [get_instance_parameter_value pll gui_actual_output_clock_frequency0] MHz\
+ phase [get_instance_parameter_value pll gui_actual_phase_shift0] ps,\
+ outclk1 [get_instance_parameter_value pll gui_actual_output_clock_frequency1] MHz\
+ phase [get_instance_parameter_value pll gui_actual_phase_shift1] ps"
+
+save_system atum_soc.qsys

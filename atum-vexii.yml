@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+# kas configuration: VexiiRiscv on the Terasic Atum A3 Nano (Agilex 3),
+# Yocto scarthgap, no network
+#
+#   kas build atum-vexii.yml
+#     -> build/tmp/deploy/images/atum-vexii/fw_payload.{bin,elf}
+#        (upstream OpenSBI 1.4, generic platform, with the linux-yocto 6.6
+#        Image + bundled atum-image-initramfs at 0x80400000 and
+#        atum-vexii.dtb built in; load with
+#        tools/uart_load.py build/tmp/deploy/images/atum-vexii/fw_payload.elf)
+#
+# Optional local-only settings (download/sstate mirrors, BB_NUMBER_THREADS,
+# ...) go into build/conf/site.conf, which kas does not overwrite.
+header:
+  version: 14
+
+machine: atum-vexii
+distro: poky
+# opensbi embeds the kernel, which bundles atum-image-initramfs
+target: opensbi
+
+local_conf_header:
+  atum: |
+    # Board settings: meta-atum-vexii/conf/machine/atum-vexii.conf
+    # (system clock: ATUM_SYS_HZ, default 125000000)
+    # Passwordless root login on ttyS0 (testing only!)
+    EXTRA_IMAGE_FEATURES += "empty-root-password"
+    # BusyBox init + mdev, no sysvinit/systemd/udev (the image package list
+    # is in meta-atum-vexii/recipes-core/images/atum-image-initramfs.bb)
+    INIT_MANAGER = "mdev-busybox"
+  slim: |
+    # Initramfs-only system with a serial console: no graphics, no network
+    # file systems, no wireless; keeps the dependency tree small
+    DISTRO_FEATURES:remove = "x11 wayland opengl vulkan pulseaudio bluetooth wifi 3g nfc nfs zeroconf pci usbhost usbgadget alsa ptest gobject-introspection-data"
+    # No man pages / locales in the initramfs
+    IMAGE_LINGUAS = ""
+
+repos:
+  poky:
+    url: https://git.yoctoproject.org/poky
+    branch: scarthgap
+    commit: 1397cd85032d1582fa4f2512a3f378d71ca39291
+    layers:
+      meta:
+      meta-poky:
+
+  # local layer next to this file (no url = no fetch)
+  atum:
+    layers:
+      meta-atum-vexii:

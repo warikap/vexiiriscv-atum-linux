@@ -6,7 +6,11 @@ downloads/
 
 # Quartus (project dir = FPGA_TOP inside each hw project, revisions)
 hw/AtumVexii/atum_vexii/
-hw/*/rev/
+hw/**/rev/
+# example projects: only Makefile and src/ are sources
+hw/common/examples/*/*
+!hw/common/examples/*/Makefile
+!hw/common/examples/*/src/
 db/
 incremental_db/
 qdb/

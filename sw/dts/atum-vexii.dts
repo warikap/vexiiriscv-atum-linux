@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+/*
+ * Terasic Atum A3 Nano (Agilex 3, A3CZ135BB18AE7S) + VexiiRiscv
+ * (RV32IMA + Zicsr + Zifencei, M/S/U, Sv32 MMU, no PMP, no Sstc), single
+ * hart, one clock domain: CPU, buses, SDR SDRAM controller and peripherals
+ * all run on the IOPLL system clock SYS_HZ (125 MHz in v1).
+ *
+ * Shared by the standalone OpenSBI build (sw/opensbi, built into
+ * fw_payload as FW_FDT_PATH) and by Yocto (Linux 6.6, ttyS0).
+ *
+ * System clock: every value that equals the system clock carries the
+ * marker comment SYS_HZ. sw/opensbi/Makefile rewrites exactly these
+ * values from its SYS_HZ variable (default 125000000) before running dtc,
+ * so a 133.33 / 166.67 MHz build (see README.md) changes one make
+ * variable. Keep this file at 125000000 (the v1 clock) and the marker
+ * format (value in angle brackets, semicolon, then the SYS_HZ comment)
+ * on one line.
+ *
+ * Memory map (see README.md):
+ *   0x0000_0000  boot ROM (on-chip RAM, not described: firmware never
+ *                touches it after the jump)
+ *   0x8000_0000  SDR SDRAM 64 MiB (ISSI IS42VM32160G-6)
+ *   0x9200_0000  altera_16550_uart (16550 registers from +0, stride 4,
+ *                Altera FIFO extension registers at +0x100..+0x118)
+ *   0x9400_0000  altera_avalon_pio input (SW[1:0], KEY[1]): not described
+ *                (boot ROM only; SW[0] reserved for a future QSPI boot)
+ *   0x9401_0000  altera_avalon_pio output (LED[3:1], bit 3 = SoC reset)
+ *   0xF001_0000  CLINT (SiFive layout)
+ *   0xF0C0_0000  PLIC
+ *
+ * No reserved-memory node for OpenSBI here: OpenSBI 1.4 adds
+ * /reserved-memory/mmode_resv*@80000000 (no-map) for its own M-mode-only
+ * domain regions in fdt_reserved_memory_fixup(), independently of PMP.
+ *
+ * Reboot: Linux calls SBI SRST (CONFIG_RISCV_SBI), OpenSBI's syscon-reboot
+ * driver sets bit 3 of the output PIO data register (read-modify-write),
+ * the FPGA logic turns the rising edge into a reset pulse for the whole
+ * SoC (2^16 clock cycles), the boot ROM starts again. There is no
+ * syscon-poweroff: the board cannot switch its power off, so SRST SHUTDOWN
+ * is "not supported" and Linux halts the hart itself after "Power down".
+ *
+ * No network in v1: no Ethernet node, no ethernet0 alias.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "terasic,atum-a3-nano-vexii";
+	model = "Terasic Atum A3 Nano VexiiRiscv";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * Plain "earlycon" takes the UART from stdout-path (8250 MMIO32
+		 * driver, matched on the "ns16550a" entry of the compatible
+		 * list, no SBI dependency). earlycon=sbi would need
+		 * CONFIG_RISCV_SBI_V01 in Linux 6.6 (DBCN earlycon is 6.8+).
+		 */
+		bootargs = "console=ttyS0,115200 earlycon";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		/* CLINT mtime increments once per system clock cycle */
+		timebase-frequency = <125000000>; /* SYS_HZ */
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			status = "okay";
+			compatible = "riscv";
+			/*
+			 * Linux 6.6 prefers riscv,isa-base + riscv,isa-extensions
+			 * and falls back to riscv,isa; OpenSBI 1.4 reads
+			 * riscv,isa only. No C, F, D, V.
+			 */
+			riscv,isa = "rv32ima_zicsr_zifencei";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "a", "zicntr", "zicsr",
+					       "zifencei";
+			mmu-type = "riscv,sv32";
+			clock-frequency = <125000000>; /* SYS_HZ */
+
+			cpu0_intc: interrupt-controller {
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	/*
+	 * Board reset for OpenSBI (lib/utils/reset/fdt_reset_syscon.c,
+	 * CONFIG_FDT_RESET_SYSCON + CONFIG_FDT_REGMAP_SYSCON, both in the
+	 * generic defconfig; see sw/opensbi/patches/README for patch 0003).
+	 * Output PIO data register (0x9401_0000 + 0): bits [2:0] LED[3:1],
+	 * bit 3 = soft reset of the SoC (rising edge). The driver does a
+	 * read-modify-write: an output-only altera_avalon_pio returns the
+	 * output register on a read of offset 0, so the LEDs keep their
+	 * state until the reset clears them. Linux has no driver for it (no
+	 * POWER_RESET, no MFD_SYSCON): it reboots through SBI SRST only.
+	 */
+	reboot {
+		compatible = "syscon-reboot";
+		regmap = <&pio_out_syscon>;
+		offset = <0x0>;
+		mask = <0x8>;
+		value = <0x8>;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x04000000>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		/* msip +0x0, mtimecmp +0x4000, mtime +0xbff8 */
+		clint: clint@f0010000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0xf0010000 0x10000>;
+			interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+		};
+
+		/*
+		 * Context 0 = M (MEI), context 1 = S (SEI); level gateways
+		 * only. Platform Designer IRQ n is PLIC source n + 1.
+		 */
+		plic: interrupt-controller@f0c00000 {
+			compatible = "sifive,plic-1.0.0", "riscv,plic0";
+			reg = <0xf0c00000 0x400000>;
+			#address-cells = <0>;
+			#interrupt-cells = <1>;
+			interrupt-controller;
+			interrupts-extended = <&cpu0_intc 11>, <&cpu0_intc 9>;
+			riscv,ndev = <31>;
+		};
+
+		/*
+		 * altera_16550_uart, FIFO mode, 32-byte FIFOs, no flow control.
+		 * 16550 registers at +0x00..+0x1c (one per 32-bit word),
+		 * Altera extension registers (AFR, TX_LOW, RX_LOW, RX_HIGH,
+		 * XON/XOFF) at +0x100..+0x118; 512-byte span. The compatible
+		 * list is the one the IP itself emits for device trees:
+		 *   - Linux 6.6 8250_of picks "altr,16550-FIFO32"
+		 *     (PORT_ALTR_16550_F32: 32-byte FIFO, TX low watermark
+		 *     interrupt through AFR/TX_LOW);
+		 *   - OpenSBI (fdt_serial_uart8250) and the Linux earlycon
+		 *     match "ns16550a".
+		 * Divisor 68 at 125 MHz: 114 890 bd (-0.27 %). Level interrupt,
+		 * Platform Designer IRQ 0 = PLIC source 1.
+		 */
+		uart0: serial@92000000 {
+			compatible = "altr,16550-FIFO32", "ns16550a";
+			reg = <0x92000000 0x200>;
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			clock-frequency = <125000000>; /* SYS_HZ */
+			current-speed = <115200>;
+			fifo-size = <32>;
+			interrupt-parent = <&plic>;
+			interrupts = <1>;
+		};
+
+		/*
+		 * Input PIO at 0x9400_0000 (SW[1:0], KEY[1]) is deliberately
+		 * not described: only the boot ROM reads it.
+		 *
+		 * Output PIO (4 bits), described only as a syscon register
+		 * block for the reboot node above (Linux has no GPIO driver
+		 * for it, the LEDs belong to the boot ROM). OpenSBI maps it as
+		 * a shared M/SU read-write MMIO region of the root domain.
+		 * 32-bit registers, word accesses only; data register at +0
+		 * (2 address bits: 16-byte span).
+		 */
+		pio_out_syscon: syscon@94010000 {
+			compatible = "syscon";
+			reg = <0x94010000 0x10>;
+			reg-io-width = <4>;
+			native-endian;
+		};
+	};
+};
