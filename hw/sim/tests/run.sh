@@ -6,13 +6,16 @@
 # Usage: tests/run.sh <test>      (normally 'make -C hw/sim test-<test>')
 #
 # Tests:
-#   rom-banner       tracked hw/bootrom/bootrom.mem: banner "Atum A3 Nano
-#                    VexiiRiscv boot ROM src-<8 hex>", "125000000 Hz",
-#                    "divisor 68", misa/mhartid, quick SDRAM test PASS,
-#                    prompt; UART16550 programmed with divisor 68 / 8N1, every
-#                    TX character 16 x 68 x 10 = 10880 cycles; the tracked
-#                    image equals a rebuild of the sources; no write into the
-#                    ROM image area
+#   rom-banner       tracked ROM image (ROM_IMG, default hw/bootrom/
+#                    bootrom.mem): banner "Atum A3 Nano VexiiRiscv boot ROM
+#                    src-<8 hex>", "CPU <ROM_HZ> Hz, UART <ROM_BAUD> bd
+#                    (divisor <D>, actual <A> bd)" with D / A computed here
+#                    from ROM_HZ / ROM_BAUD (see rom_params), misa/mhartid,
+#                    quick SDRAM test PASS, prompt; UART16550 programmed with
+#                    divisor D / 8N1, every TX character 16 x D x 10 cycles;
+#                    the tracked image equals a rebuild of the sources with
+#                    the same CPU_HZ / UART_BAUD; no write into the ROM image
+#                    area
 #   rom-hello        uart_load.py --dry-run frame of examples/hello: K, OK,
 #                    segment line, Jumping to 0x80000000, Hello from SDRAM,
 #                    SDRAM content at the first fetch from SDRAM, TX drained
@@ -31,10 +34,13 @@
 #   rom-reset        commands h, ? and r: help, prompt, "Resetting the SoC"
 #                    fully sent, PIO_OUT bit 3 -> SoC reset model -> banner,
 #                    SDRAM test and prompt again (exactly one reset)
-#   rom-banner-133   ROM rebuilt with CPU_HZ=133333333 (build/rom-133):
-#                    "133333333 Hz", "divisor 72", UART model divisor 72
-#                    (not in TESTS: static E2.1 check, run by
-#                    a separate static check)
+#   rom-variants     ROM rebuilt for each <Hz>:<bd> of ROM_VARIANTS
+#                    (default: the variants.mk 125 MHz image + the former
+#                    115200 bd images at 133.33 / 125 MHz, divisors 17, 72,
+#                    68): banner, divisor programmed, TX line rate, then a
+#                    hello load (host RX at the same rate); the variants.mk
+#                    rebuild must equal the tracked bootrom-125.mem
+#                    (not in TESTS)
 #   axi-w-before-aw  ROM + hello with random AXI jitter and slaves that accept
 #                    W before AW (mBus mode 1/2, pBus), W only with AW, and
 #                    whole-burst out-of-order read data (+m_r_ooo)
@@ -44,8 +50,11 @@
 #   opensbi          E4-VS: fw_payload.bin (OSBI_FW) preloaded into the
 #                    SDRAM model, stub ROM (a0 = 0, a1 = 0, jump to
 #                    0x80000000): banner values (v1.4, aclint-mtimer @
-#                    125000000Hz, uart8250, syscon-reboot), divisor 68 /
-#                    LCR 0x03 programmed by OpenSBI, PAYLOAD RESULT: PASS,
+#                    <timebase-frequency of the DTB>Hz, uart8250,
+#                    syscon-reboot), divisor round(clock-frequency / 16 /
+#                    current-speed) of the DTB UART / LCR 0x03 programmed by
+#                    OpenSBI (the DTB must be the one embedded in the
+#                    fw_payload.bin), PAYLOAD RESULT: PASS,
 #                    no UNEXPECTED S-MODE TRAP, SRST shutdown refused and no
 #                    PIO_OUT access; bus variants OSBI_VARIANTS (default
 #                    base jitter ooo jitter-ooo) in parallel; SKIP (rc 0)
@@ -58,8 +67,12 @@
 #                    OpenSBI boot (+srst_reload_ddr); variants base jitter
 #
 # Environment: BUILD, MAKE, JITTER=1 (+jitter on all runs), TRACE=1 (FST per
-# run), UART_DIV (divisor expected from the ROM, default 68), ROM_IMG (ROM
-# image, default tracked hw/bootrom/bootrom.mem), OSBI_FW, OSBI_ELF,
+# run), ROM_IMG (ROM image, default tracked hw/bootrom/bootrom.mem),
+# ROM_CPU_HZ / ROM_UART_BAUD (clock and console rate ROM_IMG was built for;
+# default: CPU_HZ / UART_BAUD of 'make -C hw/bootrom info', for
+# bootrom-125.mem VARIANT_125_HZ / VARIANT_125_BAUD of variants.mk),
+# ROM_VARIANTS ("<Hz>:<bd> ...", rom-variants), OSBI_DTB (default
+# <OpenSBI build>/atum-vexii.dtb next to OSBI_FW), OSBI_FW, OSBI_ELF,
 # OSBI_VARIANTS, OSBI_MAX_CYCLES (default 200000000), OSBI_TX_CYCLES (fast
 # console: fixed cycles per UART character).
 # Exit code 0 = PASS.
@@ -72,9 +85,6 @@ MAKE=${MAKE:-make}
 JITTER=${JITTER:-0}
 TRACE=${TRACE:-0}
 CROSS=${CROSS:-riscv64-unknown-elf-}
-CPU_HZ=125000000
-UART_DIV=${UART_DIV:-68}
-UART_CHAR=$((16 * UART_DIV * 10))   # 8N1 character time in cycles
 ROM=${ROM_IMG:-$TOP/hw/bootrom/bootrom.mem}
 OSBI_FW=${OSBI_FW:-$TOP/sw/opensbi/build/platform/generic/firmware/fw_payload.bin}
 LOGS=$BUILD/logs
@@ -87,6 +97,38 @@ FAILS=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 info() { echo "INFO: $*"; }
+
+# rom_params <Hz> <bd>: the values the boot ROM derives from CPU_HZ /
+# UART_BAUD (hw/bootrom/platform.h): divisor round(Hz / 16 / bd), actual
+# rate Hz / (16 x divisor) (integer), the banner clock line, and the 8N1
+# character time in cycles
+rom_params() {
+    ROM_HZ=$1; ROM_BAUD=$2
+    UART_DIV=$(((ROM_HZ + 8 * ROM_BAUD) / (16 * ROM_BAUD)))
+    UART_ACT=$((ROM_HZ / (16 * UART_DIV)))
+    UART_CHAR=$((16 * UART_DIV * 10))
+    ROM_CLK_LINE="CPU $ROM_HZ Hz, UART $ROM_BAUD bd (divisor $UART_DIV, actual $UART_ACT bd)"
+}
+mkvar() { sed -nE "s/^$1 *:?= *([0-9]+).*/\1/p" "$TOP/hw/bootrom/variants.mk"; }
+
+# Clock / console rate of ROM_IMG: explicit ROM_CPU_HZ / ROM_UART_BAUD, else
+# variants.mk for bootrom-125.mem, else the bootrom Makefile defaults
+if [ -n "${ROM_CPU_HZ:-}" ] && [ -n "${ROM_UART_BAUD:-}" ]; then
+    ROM_SRC_OF="ROM_CPU_HZ / ROM_UART_BAUD"
+elif [ "$(basename "$ROM")" = bootrom-125.mem ]; then
+    ROM_CPU_HZ=$(mkvar VARIANT_125_HZ); ROM_UART_BAUD=$(mkvar VARIANT_125_BAUD)
+    ROM_SRC_OF="hw/bootrom/variants.mk VARIANT_125_*"
+else
+    ROM_INFO=$($MAKE --no-print-directory -s -C "$TOP/hw/bootrom" info)
+    ROM_CPU_HZ=$(echo "$ROM_INFO" | sed -nE 's/^CPU_HZ +([0-9]+) Hz.*/\1/p')
+    ROM_UART_BAUD=$(echo "$ROM_INFO" | sed -nE 's/^UART_BAUD +([0-9]+) bd.*/\1/p')
+    ROM_SRC_OF="make -C hw/bootrom info (Makefile defaults)"
+fi
+case "${ROM_CPU_HZ:-}:${ROM_UART_BAUD:-}" in
+    *[!0-9:]*|:*|*:) echo "FAIL: ROM clock / baud not found (ROM_CPU_HZ='${ROM_CPU_HZ:-}' ROM_UART_BAUD='${ROM_UART_BAUD:-}')"; exit 1 ;;
+esac
+rom_params "$ROM_CPU_HZ" "$ROM_UART_BAUD"
+ROM_DEF_HZ=$ROM_HZ; ROM_DEF_BAUD=$ROM_BAUD
 
 mk() { $MAKE --no-print-directory -s -C "$SIM_DIR" "$@" >/dev/null || { echo "FAIL: make $*"; exit 1; }; }
 
@@ -133,7 +175,7 @@ common_checks() {   # $1 = log
 
 # ROM rebuilt from the sources (build/rom) and the end of its image area
 rom_info() {
-    mk rom
+    mk rom ROM_CPU_HZ="$ROM_DEF_HZ" ROM_UART_BAUD="$ROM_DEF_BAUD"
     BSS_START=0x$(${CROSS}nm "$BUILD/rom/bootrom.elf" | awk '$3 == "_bss_start" { print $1 }')
     TEXT_END=$(${CROSS}objdump -h "$BUILD/rom/bootrom.elf" | awk '$2 == ".text" { printf "0x%x", strtonum("0x" $4) + strtonum("0x" $3) }')
     GUARD=(+rom_guard="$BSS_START")
@@ -172,7 +214,7 @@ hello_frame() {
     HELLO_SIZE=$(stat -c %s "$FRAMES/hello.payload")
 }
 
-ROM_EXP=(+expect="Atum A3 Nano VexiiRiscv boot ROM src-" +expect="CPU 125000000 Hz, UART 115200 bd (divisor 68, actual 114889 bd)"
+ROM_EXP=(+expect="Atum A3 Nano VexiiRiscv boot ROM src-" +expect="$ROM_CLK_LINE"
          +expect="misa=0x40141101 mhartid=0x00000000" +expect="DDR test" +expect="PASS" +expect="Waiting for image")
 HELLO_EXP=(+expect="Waiting for image" +expect="K" +expect="OK" +expect="Jumping to 0x80000000"
            +expect="Hello from SDRAM (Atum A3 Nano VexiiRiscv)" +expect="hart=0 a1=0x00000000 pc=0x8" +expect="blink 0")
@@ -191,7 +233,8 @@ case $TEST in
 rom-banner)
     mk model-soc; rom_info
     run rom-banner +rom="$ROM" "${ROM_EXP[@]}" "${GUARD[@]}" +fail_on=TRAP +fail_on=FAIL +max_cycles=$MAXC_ROM +post_cycles=20000
-    has "$LOG" "RESULT: PASS" && pass "banner, 125000000 Hz, divisor 68, misa=0x40141101 (RV32IMA+S+U), mhartid=0, SDRAM test PASS, prompt" ||
+    info "ROM $ROM: $ROM_HZ Hz, $ROM_BAUD bd (from $ROM_SRC_OF) -> expected '$ROM_CLK_LINE', $UART_CHAR cycles/char"
+    has "$LOG" "RESULT: PASS" && pass "banner, '$ROM_CLK_LINE', misa=0x40141101 (RV32IMA+S+U), mhartid=0, SDRAM test PASS, prompt" ||
         fail "banner run ($(grep -a 'RESULT\|missing' "$LOG" | head -2 | tr '\n' ' '))"
     common_checks "$LOG"
     banner=$(txt "$TX" | grep -m1 "^Atum A3 Nano VexiiRiscv boot ROM")
@@ -199,15 +242,17 @@ rom-banner)
     txt "$TX" | grep -a "CPU \|misa\|DDR test\|Waiting" | sed 's/^/INFO:   ROM: /'
     tracked=$(python3 -c 'import sys,re; b=b"".join(int(l,16).to_bytes(4,"little") for l in open(sys.argv[1]) if re.match(r"^[0-9a-fA-F]{8}$",l.strip())); m=re.search(rb"src-[0-9a-f]{8}",b); print(m.group().decode() if m else "")' "$ROM")
     [ -n "$tracked" ] && [ "${banner##* }" = "$tracked" ] && pass "banner version = version in $ROM ($tracked)" || fail "banner '${banner##* }' vs image '$tracked'"
-    if cmp -s <(grep -v '^@' "$BUILD/rom/bootrom.mem") <(grep -v '^@' "$TOP/hw/bootrom/bootrom.mem"); then
-        pass "hw/bootrom/bootrom.mem == ROM rebuilt from the current sources ($BUILD/rom/bootrom.mem)"
+    if cmp -s <(grep -v '^@' "$BUILD/rom/bootrom.mem") <(grep -v '^@' "$ROM"); then
+        pass "$ROM == ROM rebuilt from the current sources with CPU_HZ=$ROM_HZ UART_BAUD=$ROM_BAUD ($BUILD/rom/bootrom.mem)"
     else
-        fail "tracked hw/bootrom/bootrom.mem differs from a rebuild of the current sources"
+        fail "$ROM differs from a rebuild of the current sources with CPU_HZ=$ROM_HZ UART_BAUD=$ROM_BAUD"
     fi
+    clk=$(txt "$TX" | grep -m1 "^CPU [0-9]* Hz, UART")
+    [ "$clk" = "$ROM_CLK_LINE" ] && pass "banner clock line == values computed from CPU_HZ/UART_BAUD: '$clk'" || fail "banner clock line '$clk' (expected '$ROM_CLK_LINE')"
     nw=$(sed -nE 's/.*ROM\/RAM writes=([0-9]+).*/\1/p' "$LOG")
     [ "${nw:-0}" -gt 0 ] && pass "pBus writes to the on-chip RAM at 0x0 (.bss, stack): $nw, all at or above _bss_start $BSS_START" || fail "no pBus writes at 0x0"
     has "$LOG" "UART16550: divisor $UART_DIV, LCR 0x03, $UART_CHAR cycles/char" &&
-        pass "UART16550 init: divisor $UART_DIV, LCR 0x03 (8N1) -> 16 x $UART_DIV x 10 = $UART_CHAR cycles/char ($((CPU_HZ / (16 * UART_DIV))) bd)" ||
+        pass "UART16550 init: divisor $UART_DIV, LCR 0x03 (8N1) -> 16 x $UART_DIV x 10 = $UART_CHAR cycles/char ($((ROM_HZ / (16 * UART_DIV))) bd)" ||
         fail "UART16550 divisor/LCR ($(grep -a 'divisor' "$LOG" | head -2))"
     grep -aqE "UART16550: .* IER=0x00 LCR=0x03 FCR=0x01" "$LOG" && pass "UART left polled: IER=0, LCR=0x03, FIFOs on (FCR 0x07 written, flush bits self-clearing)" ||
         fail "UART state at the end: $(grep -a 'UART16550: tx=' "$LOG")"
@@ -216,18 +261,38 @@ rom-banner)
     grep -aqE "PIO: LED\[3:1\]=0x0, out bit 3=0" "$LOG" && pass "PIO_OUT: LEDs off, soft reset bit 0 (SDRAM test passed)" || fail "PIO_OUT: $(grep -a 'PIO: ' "$LOG")"
     grep -a "pBus: reads=\|mBus: AR=\|UART16550: tx=" "$LOG" | sed 's/^.*: \(.Bus\|UART16550\)/INFO:   \1/'
     ;;
-rom-banner-133)
-    mk model-soc
-    mk rom-133
-    UART_DIV=72; UART_CHAR=$((16 * 72 * 10))
-    run rom-banner-133 +rom="$BUILD/rom-133/bootrom.mem" +expect="Atum A3 Nano VexiiRiscv boot ROM src-" \
-        +expect="CPU 133333333 Hz, UART 115200 bd (divisor 72, actual 115740 bd)" +expect="Waiting for image" \
-        +fail_on=TRAP +fail_on=FAIL +max_cycles=$MAXC_ROM +post_cycles=20000
-    has "$LOG" "RESULT: PASS" && pass "CPU_HZ=133333333: banner 'CPU 133333333 Hz, UART 115200 bd (divisor 72, actual 115740 bd)', prompt" ||
-        fail "133 MHz ROM ($(grep -a 'RESULT\|missing' "$LOG" | head -2 | tr '\n' ' '))"
-    has "$LOG" "UART16550: divisor 72, LCR 0x03, $UART_CHAR cycles/char" && pass "UART16550 programmed with divisor 72 ($UART_CHAR cycles/char)" || fail "divisor 72 not programmed"
-    line_rate "$LOG"
-    common_checks "$LOG"
+rom-variants)
+    # each <Hz>:<bd>: ROM rebuilt with CPU_HZ / UART_BAUD (build/rom-<Hz>-<bd>),
+    # banner + prompt + divisor + TX line rate, then a hello load at the
+    # same rate (host RX line rate); the variants.mk image must equal the
+    # tracked bootrom-125.mem
+    mk model-soc hello; hello_frame
+    V125="$(mkvar VARIANT_125_HZ):$(mkvar VARIANT_125_BAUD)"
+    for hb in ${ROM_VARIANTS:-$V125 133333333:115200 125000000:115200}; do
+        rom_params "${hb%%:*}" "${hb##*:}"
+        mk rom-var VAR_HZ="$ROM_HZ" VAR_BAUD="$ROM_BAUD"
+        VDIR=$BUILD/rom-$ROM_HZ-$ROM_BAUD; tag=$ROM_HZ-$ROM_BAUD
+        info "variant $tag: expected '$ROM_CLK_LINE', $UART_CHAR cycles/char"
+        if [ "$hb" = "$V125" ]; then
+            cmp -s <(grep -v '^@' "$VDIR/bootrom.mem") <(grep -v '^@' "$TOP/hw/bootrom/bootrom-125.mem") &&
+                pass "[$tag] tracked hw/bootrom/bootrom-125.mem == rebuild with the variants.mk parameters" ||
+                fail "[$tag] tracked hw/bootrom/bootrom-125.mem differs from a rebuild with CPU_HZ=$ROM_HZ UART_BAUD=$ROM_BAUD"
+        fi
+        run "rom-var-$tag" +rom="$VDIR/bootrom.mem" +expect="Atum A3 Nano VexiiRiscv boot ROM src-" \
+            +expect="$ROM_CLK_LINE" +expect="DDR test" +expect="PASS" +expect="Waiting for image" \
+            +fail_on=TRAP +fail_on=FAIL +max_cycles=$MAXC_ROM +post_cycles=20000
+        has "$LOG" "RESULT: PASS" && pass "[$tag] banner '$ROM_CLK_LINE', SDRAM test PASS, prompt" ||
+            fail "[$tag] banner run ($(grep -a 'RESULT\|missing' "$LOG" | head -2 | tr '\n' ' '))"
+        has "$LOG" "UART16550: divisor $UART_DIV, LCR 0x03, $UART_CHAR cycles/char" &&
+            pass "[$tag] UART16550 programmed with divisor $UART_DIV ($UART_CHAR cycles/char)" || fail "[$tag] divisor $UART_DIV not programmed: $(grep -a 'UART16550: divisor' "$LOG" | head -2)"
+        line_rate "$LOG"
+        common_checks "$LOG"
+        run "rom-var-hello-$tag" +rom="$VDIR/bootrom.mem" +rx="$FRAMES/hello.frm" +rx_proto "${HELLO_EXP[@]}" \
+            +check_mem=0x80000000:"$FRAMES/hello.payload" +fail_on=TRAP +fail_on="CRC ERR" +fail_on="E " \
+            +tx_end='Jumping to 0x80000000\r\n' +max_cycles=$MAXC_ROM +post_cycles=2000
+        check_hello_log "$LOG"
+        line_rate "$LOG" rx
+    done
     ;;
 rom-hello)
     mk model-soc hello; rom_info; hello_frame
@@ -306,7 +371,7 @@ rom-neg)
     txt "$TX" >"$LOGS/rom-neg.txt"
     bad=$(awk '/^K?(E |CRC ERR)/ { getline nxt; if (nxt != "Waiting for image on UART (h = help)") print "after [" $0 "]: [" nxt "]" }' "$LOGS/rom-neg.txt")
     [ -z "$bad" ] && pass "after every error the next console line is the prompt" || fail "unexpected output after an error: $bad"
-    QUIET=$((CPU_HZ / 20)); nq=0
+    QUIET=$((ROM_HZ / 20)); nq=0
     while read -r q; do
         nq=$((nq + 1))
         [ "$q" -ge "$QUIET" ] || fail "prompt after only $q cycles of RX silence (< $QUIET = 50 ms)"
@@ -461,14 +526,10 @@ opensbi|opensbi-reboot)
     # 0x80000000, stub ROM with the hand-over state of the real ROM (M-mode,
     # a0 = 0, a1 = 0). The bus variants run in parallel (one model process
     # each). The console runs at the line rate of the divisor OpenSBI
-    # programs (10880 cycles/char) unless OSBI_TX_CYCLES is set.
+    # programs (16 x divisor x 10 cycles/char) unless OSBI_TX_CYCLES is set.
+    # Timer and console expectations come from the DTB embedded in the
+    # firmware (see osbi_params below), not from the boot ROM.
     MAXC_OSBI=${OSBI_MAX_CYCLES:-200000000}
-    OSBI_CH=$UART_CHAR; OSBI_UART=(); OSBI_DIVMSG="UART16550: divisor $UART_DIV, LCR 0x03, $UART_CHAR cycles/char"
-    if [ -n "${OSBI_TX_CYCLES:-}" ]; then
-        OSBI_CH=$OSBI_TX_CYCLES; OSBI_UART=(+tx_cycles="$OSBI_TX_CYCLES")
-        OSBI_DIVMSG="UART16550: divisor $UART_DIV, LCR 0x03, $OSBI_TX_CYCLES cycles/char (fixed by +tx_cycles)"
-        info "fast console: +tx_cycles=$OSBI_TX_CYCLES (the divisor written by OpenSBI is checked, the line rate is not $UART_CHAR)"
-    fi
     if [ "$TEST" = opensbi ]; then
         if [ ! -f "$OSBI_FW" ]; then
             echo "SKIP: opensbi: $OSBI_FW not found (OpenSBI is built in E4; set OSBI_FW=<fw_payload.bin>)"
@@ -494,6 +555,38 @@ opensbi|opensbi-reboot)
         STUB=$BUILD/prog/opensbi_stub_led.bin
         VARIANTS=${OSBI_VARIANTS:-base jitter}
         mk model-soc opensbi-stub
+    fi
+    # osbi_params: timebase-frequency, UART clock-frequency / current-speed
+    # of the DTB built with the firmware; the DTB must be embedded in FW
+    if [ "$TEST" = opensbi ]; then DTB=${OSBI_DTB:-$(dirname "$OSBI_FW")/../../../atum-vexii.dtb}
+    else DTB=$CP/build-reboot/atum-vexii.dtb; fi
+    [ -f "$DTB" ] || { echo "FAIL: DTB $DTB not found (set OSBI_DTB)"; exit 1; }
+    python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if len(d) > 64 and d in open(sys.argv[2],"rb").read() else 1)' "$DTB" "$FW" &&
+        pass "DTB $DTB ($(stat -c %s "$DTB") B) is embedded byte for byte in $(basename "$FW")" ||
+        fail "DTB $DTB is not embedded in $FW: expectations would not describe the firmware"
+    SER=$(fdtget "$DTB" /aliases serial0)
+    OSBI_TB=$(fdtget "$DTB" /cpus timebase-frequency)
+    OSBI_UCLK=$(fdtget "$DTB" "$SER" clock-frequency)
+    OSBI_BAUD=$(fdtget "$DTB" "$SER" current-speed)
+    case "$OSBI_TB:$OSBI_UCLK:$OSBI_BAUD" in
+        *[!0-9:]*|:*|*::*|*:) echo "FAIL: DTB values: timebase '$OSBI_TB', $SER clock-frequency '$OSBI_UCLK' current-speed '$OSBI_BAUD'"; exit 1 ;;
+    esac
+    # lib/utils/serial/uart8250.c: bdiv = (in_freq + 8 * baud) / (16 * baud)
+    UART_DIV=$(((OSBI_UCLK + 8 * OSBI_BAUD) / (16 * OSBI_BAUD)))
+    UART_CHAR=$((16 * UART_DIV * 10))
+    info "DTB: timebase-frequency $OSBI_TB, $SER clock-frequency $OSBI_UCLK, current-speed $OSBI_BAUD -> divisor $UART_DIV ($((OSBI_UCLK / (16 * UART_DIV))) bd), $UART_CHAR cycles/char"
+    [ "$OSBI_UCLK" = "$OSBI_TB" ] && pass "DTB: UART clock-frequency == timebase-frequency ($OSBI_TB, one clock domain)" ||
+        fail "DTB: UART clock-frequency $OSBI_UCLK != timebase-frequency $OSBI_TB"
+    stdout=$(fdtget "$DTB" /chosen stdout-path 2>/dev/null)
+    bootargs=$(fdtget "$DTB" /chosen bootargs 2>/dev/null)
+    case "$stdout" in *:${OSBI_BAUD}n8) pass "DTB stdout-path '$stdout' matches current-speed $OSBI_BAUD" ;; *) fail "DTB stdout-path '$stdout' vs current-speed $OSBI_BAUD" ;; esac
+    case " $bootargs " in *" console=ttyS0,$OSBI_BAUD "*) pass "DTB bootargs '$bootargs' matches current-speed $OSBI_BAUD" ;;
+        *) fail "DTB bootargs '$bootargs' vs current-speed $OSBI_BAUD" ;; esac
+    OSBI_CH=$UART_CHAR; OSBI_UART=(); OSBI_DIVMSG="UART16550: divisor $UART_DIV, LCR 0x03, $UART_CHAR cycles/char"
+    if [ -n "${OSBI_TX_CYCLES:-}" ]; then
+        OSBI_CH=$OSBI_TX_CYCLES; OSBI_UART=(+tx_cycles="$OSBI_TX_CYCLES")
+        OSBI_DIVMSG="UART16550: divisor $UART_DIV, LCR 0x03, $OSBI_TX_CYCLES cycles/char (fixed by +tx_cycles)"
+        info "fast console: +tx_cycles=$OSBI_TX_CYCLES (the divisor written by OpenSBI is checked, the line rate is not $UART_CHAR)"
     fi
     PL=0x80400000
     if [ -f "$FW_ELF" ]; then
@@ -561,7 +654,7 @@ opensbi|opensbi-reboot)
         chk "Platform Name" "Terasic Atum A3 Nano VexiiRiscv"
         chk "Platform HART Count" "1"
         chk "Platform IPI Device" "aclint-mswi"
-        chk "Platform Timer Device" "aclint-mtimer @ 125000000Hz"
+        chk "Platform Timer Device" "aclint-mtimer @ ${OSBI_TB}Hz"
         chk "Platform Console Device" "uart8250"
         chk "Platform Reboot Device" "syscon-reboot"
         chk "Platform Shutdown Device" "---"

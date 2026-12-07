@@ -5,10 +5,15 @@
 #   kas build atum-vexii.yml:meta-atum-vexii/kas/sys-hz-125.yml
 #     -> build/tmp-125/deploy/images/atum-vexii/fw_payload.{bin,elf}
 #
-# Only the clock differs from atum-vexii.yml (default 133.33 MHz):
-# ATUM_SYS_HZ is written into atum-vexii.dtb (CLINT timebase, CPU and UART
-# clock-frequency), which OpenSBI embeds. The kernel and the initramfs do
-# not depend on it and come from the shared sstate. A separate TMPDIR keeps
+# The clock and the console rate differ from atum-vexii.yml (default
+# 133.33 MHz, 921600 bd): ATUM_SYS_HZ is written into atum-vexii.dtb (CLINT
+# timebase, CPU and UART clock-frequency), ATUM_CONSOLE_BAUD = 460800
+# (divisor 17; 921600 bd does not fit 125 MHz) into its stdout-path,
+# bootargs and current-speed, and through SERIAL_CONSOLES into the getty
+# line of /etc/inittab. The DTB, OpenSBI, busybox-inittab, the initramfs
+# and the initramfs bundle of the kernel are rebuilt; the kernel compile
+# itself comes from the shared sstate. Host side:
+# ATUM_BAUD=460800 tools/uart_load.py ..., picocom -b 460800. A separate TMPDIR keeps
 # the default deploy directory (build/tmp) untouched; conf/, downloads/,
 # sstate-cache/ and conf/site.conf are shared with the default build (do not
 # run both builds at the same time). The next plain 'kas build
@@ -20,5 +25,7 @@ local_conf_header:
   sys_hz_125: |
     # System clock 125 MHz (overrides the machine default 133333333)
     ATUM_SYS_HZ = "125000000"
+    # Console 460800 bd (machine default 921600; boot ROM bootrom-125.hex)
+    ATUM_CONSOLE_BAUD = "460800"
     # Separate output tree for this clock variant
     TMPDIR = "${TOPDIR}/tmp-125"

@@ -2,13 +2,13 @@
 # Stage 4: standalone upstream OpenSBI (generic platform, FDT) for the
 # VexiiRiscv on the Terasic Atum A3 Nano (Agilex 3), as fw_payload with an
 # S-mode SBI test payload and the board device tree (sw/dts/atum-vexii.dts,
-# clock values set from SYS_HZ) built in.
+# clock values set from SYS_HZ, console rate from CONSOLE_BAUD) built in.
 #
 #   make             fetch + patch + dtb + payload + fw_payload + check-isa
 #                    + frame + map
 #   make fetch       clone upstream OpenSBI at the pinned SHA (upstream/)
 #   make patch       reset upstream to the pinned SHA, apply patches/*.patch
-#   make dtb         build/atum-vexii.dts (SYS_HZ applied) ->
+#   make dtb         build/atum-vexii.dts (SYS_HZ, CONSOLE_BAUD applied) ->
 #                    build/atum-vexii.dtb (dtc, warnings are errors)
 #   make payload     build/payload/payload.{elf,bin,lst}
 #   make opensbi     build/fw_payload.{elf,bin} (+ .lst); the bin is also
@@ -30,6 +30,11 @@
 #                            CPU_HZ of hw/bootrom (default 133333333;
 #                            125000000 for the fallback bitstream; later
 #                            166666667)
+#   CONSOLE_BAUD=921600      console rate (UART current-speed, stdout-path,
+#                            bootargs console=ttyS0,<rate>): the same value
+#                            as UART_BAUD of hw/bootrom (921600 at
+#                            133.33 MHz, divisor 9; 460800 with
+#                            SYS_HZ=125000000, divisor 17)
 #   PAYLOAD_TIMER_US=10000   timer test period in microseconds (simulation:
 #                            e.g. 1000 or 200 to save cycles)
 #   PAYLOAD_TIMER_N=4        number of timer rounds (last one uses wfi)
@@ -76,6 +81,8 @@ ABI            := ilp32
 # System clock: CLINT mtime runs on it, so the timebase equals SYS_HZ
 SYS_HZ         ?= 133333333
 TIMEBASE_HZ    := $(SYS_HZ)
+# Console rate (boot ROM, OpenSBI, Linux): 921600 bd at 133.33 MHz
+CONSOLE_BAUD   ?= 921600
 
 # Image layout
 FW_TEXT_START       := 0x80000000
@@ -114,6 +121,9 @@ DTB            := $(BUILD)/atum-vexii.dtb
 # Number of "<value>; /* SYS_HZ */" lines expected in the DTS: timebase,
 # CPU clock, UART clock
 DTS_SYS_HZ_N   := 3
+# Number of "... /* CONSOLE_BAUD */" lines expected in the DTS: stdout-path,
+# bootargs, UART current-speed
+DTS_BAUD_N     := 3
 
 PAYLOAD_DIR    := $(TOP)/payload
 PAYLOAD_OUT    := $(BUILD)/payload
@@ -204,21 +214,27 @@ $(PATCH_STAMP): $(FETCH_STAMP) $(PATCHES) $(TOP)/Makefile
 ###############################################################################
 dtb: $(DTB)
 
-# Rebuild when SYS_HZ changes
+# Rebuild when SYS_HZ or CONSOLE_BAUD changes
 $(BUILD)/sys_hz: FORCE
 	@mkdir -p $(BUILD)
-	@echo '$(SYS_HZ)' | cmp -s - $@ || echo '$(SYS_HZ)' > $@
+	@echo '$(SYS_HZ) $(CONSOLE_BAUD)' | cmp -s - $@ || echo '$(SYS_HZ) $(CONSOLE_BAUD)' > $@
 
-# Every "<number>; /* SYS_HZ */" becomes "<$(SYS_HZ)>; /* SYS_HZ */"; the
-# number of such lines is checked, so a reformatted DTS cannot silently
-# keep a stale clock value
+# Every "<number>; /* SYS_HZ */" becomes "<$(SYS_HZ)>; /* SYS_HZ */"; on
+# every line ending in "/* CONSOLE_BAUD */" the number after the first ':',
+# ',' or '<' becomes $(CONSOLE_BAUD). The number of such lines is checked,
+# so a reformatted DTS cannot silently keep a stale clock or rate.
 $(DTS_GEN): $(DTS) $(BUILD)/sys_hz
 	mkdir -p $(BUILD)
 	@case '$(SYS_HZ)' in ''|*[!0-9]*) echo "error: SYS_HZ=$(SYS_HZ) is not a number" >&2; exit 1;; esac
-	sed -E 's|<[0-9]+>; /\* SYS_HZ \*/|<$(SYS_HZ)>; /* SYS_HZ */|' $< > $@.tmp
+	@case '$(CONSOLE_BAUD)' in ''|*[!0-9]*) echo "error: CONSOLE_BAUD=$(CONSOLE_BAUD) is not a number" >&2; exit 1;; esac
+	sed -E -e 's|<[0-9]+>; /\* SYS_HZ \*/|<$(SYS_HZ)>; /* SYS_HZ */|' \
+	  -e '/\/\* CONSOLE_BAUD \*\/$$/ s/([:,<])[0-9]+/\1$(CONSOLE_BAUD)/' $< > $@.tmp
 	@n=$$(grep -c 'SYS_HZ \*/' $@.tmp); m=$$(grep -cE '<$(SYS_HZ)>; /\* SYS_HZ \*/' $@.tmp); \
 	  test "$$n" -eq $(DTS_SYS_HZ_N) -a "$$m" -eq $(DTS_SYS_HZ_N) || \
 	  { echo "error: $$m of $$n SYS_HZ markers in $< applied, expected $(DTS_SYS_HZ_N)" >&2; rm -f $@.tmp; exit 1; }
+	@n=$$(grep -c 'CONSOLE_BAUD \*/$$' $@.tmp); m=$$(grep -cE '[:,<]$(CONSOLE_BAUD)[^0-9].*/\* CONSOLE_BAUD \*/$$' $@.tmp); \
+	  test "$$n" -eq $(DTS_BAUD_N) -a "$$m" -eq $(DTS_BAUD_N) || \
+	  { echo "error: $$m of $$n CONSOLE_BAUD markers in $< applied, expected $(DTS_BAUD_N)" >&2; rm -f $@.tmp; exit 1; }
 	mv $@.tmp $@
 
 $(DTB): $(DTS_GEN)
@@ -315,6 +331,7 @@ map: $(FW_ELF) $(PAYLOAD_ELF)
 	@ls -l $(FW_ELF) $(FW_BIN) $(DTB) $(PAYLOAD_BIN) $(wildcard $(BUILD)/fw_payload.frame)
 	@echo "FDT for the next stage: $(FW_PAYLOAD_FDT_ADDR) (totalsize $$(( $$(od -An -tu1 -j4 -N4 $(DTB) | awk '{ print $$1*16777216 + $$2*65536 + $$3*256 + $$4 }') )) B + fixups)"
 	@echo "SYS_HZ = timebase = $(SYS_HZ) Hz"
+	@echo "CONSOLE_BAUD = $(CONSOLE_BAUD) bd"
 	@echo "Timer test: $(PAYLOAD_TIMER_N) x $(PAYLOAD_TICKS) ticks ($(PAYLOAD_TIMER_US) us)"
 	@echo "Payload end: PAYLOAD_SRST=$(PAYLOAD_SRST)"
 

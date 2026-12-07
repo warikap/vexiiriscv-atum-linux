@@ -13,7 +13,7 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 ROM     := ../..
 BUILD   := build
 CPU_HZ  ?= 133333333
-UART_BAUD ?= 115200
+UART_BAUD ?= 921600
 
 ARCH_FLAGS := -march=rv32ima_zicsr_zifencei -mabi=ilp32
 CFLAGS  := $(ARCH_FLAGS) -Os -g -ffreestanding -nostdlib -fno-builtin \

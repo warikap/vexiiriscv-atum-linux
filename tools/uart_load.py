@@ -35,8 +35,14 @@ Protocol (see hw/bootrom/main.c), all words little-endian:
 
 Defaults: port $ATUM_UART, else the first /dev/serial/by-id/ entry of the
 Atum A3 Nano USB-Blaster III (FT2232H; see find_default_port), baud
-$ATUM_BAUD or 115200 (boot ROM: divisor 72 at 133.33 MHz (default), 68 at 125 MHz;
-the host side does not depend on the system clock).
+$ATUM_BAUD or 921600: the console rate of the whole system (boot ROM
+UART_BAUD, OpenSBI and Linux), divisor 9 at 133.33 MHz (925 926 bd,
++0.47 %; FT2232H 12 MHz / 13 = 923 077 bd). The 125 MHz fallback system
+(bootrom-125.hex, meta-atum-vexii/kas/sys-hz-125.yml) runs at 460800 bd
+(divisor 17, 459 559 bd): ATUM_BAUD=460800 or -b 460800. --term uses the
+same rate. At 921600 bd the payload goes at about 90 KB/s (fw_payload with
+Linux, 5.8 MB: about 65 s); the boot ROM needs about 106 cycles per
+received byte, the line delivers one every 1440 cycles.
 
 Input:
   ELF  one frame per PT_LOAD segment with file data (p_filesz bytes from
@@ -78,7 +84,10 @@ import zlib
 BYID_DIR = "/dev/serial/by-id"
 BYID_PATTERNS = ("USB-Blaster", "USB_Blaster", "Blaster_III", "FT2232",
                  "Atum")
-DEFAULT_BAUD = 115200       # must match UART_BAUD of the boot ROM (altera_16550_uart, divisor 72 at 133.33 MHz (default), 68 at 125 MHz)
+# Must match UART_BAUD of the boot ROM (altera_16550_uart): 921600 bd at
+# 133.33 MHz (divisor 9, default); 460800 bd for the 125 MHz fallback
+# (divisor 17), set with ATUM_BAUD or -b
+DEFAULT_BAUD = 921600
 
 MAGIC = 0x4C565242          # b"BRVL"
 SYNC_CMD = b"?"             # ROM reprints its prompt
@@ -97,7 +106,7 @@ IMAGE_DDR_END = DDR_END - 0x1000
 
 # Seconds to wait for ROM replies
 TMO_HDR = 2.0
-TMO_BLOCK = 15.0            # 64 KB @ 115200 bd = 5.7 s
+TMO_BLOCK = 15.0            # 64 KB: 0.7 s @ 921600, 1.4 s @ 460800, 5.7 s @ 115200 bd
 TMO_FINAL = 5.0
 TMO_SEGLINE = 2.0           # segment line after "OK" of a non-last frame
 TMO_SYNC = 10.0             # default for --wait-timeout (covers the DDR test)
@@ -305,8 +314,10 @@ class Link:
             if pos >= 0 and self.rx.find(b"\n", pos) >= 0:
                 break
             if now >= deadline:
-                raise LoadError("no prompt from the boot ROM (reset the board "
-                                "or use --no-wait), received "
+                raise LoadError("no prompt from the boot ROM (reset the board, "
+                                "check the rate: ATUM_BAUD / -b, 921600 at "
+                                "133.33 MHz, 460800 at 125 MHz; or use "
+                                "--no-wait), received "
                                 f"{bytes(self.rx[-80:])!r}")
             self._fill(deadline + 1.0)
         # extra '?' may still produce prompts; wait until the ROM is silent
@@ -542,7 +553,8 @@ def main(argv=None):
                     help="ELF: one frame for all segments (holes as zeros), "
                          "for boot ROMs without segment support")
     ap.add_argument("--term", action="store_true",
-                    help="stay in a simple terminal after the jump")
+                    help="stay in a simple terminal after the jump (same "
+                         "port and baud rate)")
     ap.add_argument("--dry-run", metavar="OUT",
                     help="write the frames (flash image layout: frames back "
                          "to back, 4-byte aligned) to OUT instead of a "

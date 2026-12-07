@@ -61,13 +61,15 @@
 #define UART_REGS           (UART_BASE + UART_REG_OFFSET)
 
 #ifndef UART_BAUD
-#define UART_BAUD           115200u
+#define UART_BAUD           921600u
 #endif
 
 /* Divisor latch = round(CPU_HZ / (16 * UART_BAUD)):
- *   125.00 MHz, 115200 bd -> 68, 114890 bd (-0.27 %)
- *   133.33 MHz, 115200 bd -> 72, 115741 bd (+0.47 %)
- *   166.67 MHz, 115200 bd -> 90, 115741 bd (+0.47 %) */
+ *   133.33 MHz, 921600 bd -> 9,  925926 bd (+0.47 %)  default
+ *   125.00 MHz, 460800 bd -> 17, 459559 bd (-0.27 %)  fallback image
+ *   166.67 MHz, 921600 bd -> 11, 946970 bd (+2.75 %)  rejected below:
+ *                           166.67 MHz needs another rate or clock
+ *   (115200 bd: 72 / 68 / 90) */
 #define UART_DIVISOR        ((CPU_HZ + 8u * UART_BAUD) / (16u * UART_BAUD))
 #define UART_BAUD_ACTUAL    (CPU_HZ / (16u * UART_DIVISOR))
 

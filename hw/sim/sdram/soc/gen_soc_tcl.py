@@ -8,8 +8,8 @@ PIOs, SDRAM controller with all its parameters, addresses, IRQ) and only
 removes what Verilator cannot simulate or what has no function in a
 zero-delay simulation:
   - the IOPLL 'pll' (and its exported refclk / pll_reset / pll_locked /
-    dram_clk interfaces): the clock bridge 'clk' gets an exported 125 MHz
-    clock input instead (same EXPLICIT rate as the PLL output, SYS_HZ);
+    dram_clk interfaces): the clock bridge 'clk' gets an exported clock
+    input instead (same EXPLICIT rate as the PLL output, SYS_HZ);
   - the Reset Release IP 'rr' (ninit_done);
   - the DRAM_CLK DDIO output 'dram_clk_out' (the SDRAM model runs on the
     system clock, DRAM_CLK phase not modelled);

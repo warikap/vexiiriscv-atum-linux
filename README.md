@@ -1,14 +1,14 @@
-# vexiiriscv-atum-linux: stage 5b snapshot
+# vexiiriscv-atum-linux: stage 5.6 snapshot
 
 Linux-capable VexiiRiscv SoC on the Terasic Atum A3 Nano (Altera Agilex 3),
-built in stages. This commit is the state after **stage 5b: 133.33 MHz
-system clock with a 125 MHz fallback build**.
+built in stages. This commit is the state after **stage 5.6: Console at
+921600 baud with an 8 byte RX FIFO threshold**.
 
-The whole SoC moves to 133.33 MHz (50 MHz * 8 / 3) with a DRAM_CLK phase of
--6950 ps, the clock being one make variable for the bitstream (SYS_HZ), the
-boot ROM, OpenSBI and Yocto (ATUM_SYS_HZ); the 125 MHz build stays
-available as a fallback (bootrom-125 image, kas overlay sys-hz-125.yml, own
-project directory); DRAM_CLK phase sweep script and timing group reports.
+One console rate from the boot ROM to the Linux login: 921600 baud at
+133.33 MHz (divisor 9), 460800 baud in the 125 MHz fallback; an init script
+sets the receive FIFO threshold of the 16550 to 8 bytes so that fast pastes
+are not lost; simulation tests and SDRAM testbenches derive their
+expectations from the clock and the rate.
 
 The complete documentation (README.md with build, flash and boot
 instructions, RESULTS.md) is in the latest commit of this repository.

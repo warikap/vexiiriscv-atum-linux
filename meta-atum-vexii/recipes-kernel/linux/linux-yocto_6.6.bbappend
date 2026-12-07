@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # linux-yocto 6.6 for VexiiRiscv (atum-vexii): rv32ima, no C/F/D, !SMP,
-# OpenSBI (SBI 2.0), altera_16550_uart console ttyS0 at 115 200 bd, no
-# network devices, Image with the bundled initramfs (OpenSBI fw_payload
-# payload).
+# OpenSBI (SBI 2.0), altera_16550_uart console ttyS0 (rate from the DTB:
+# ATUM_CONSOLE_BAUD, 921 600 bd), no network devices, Image with the
+# bundled initramfs (OpenSBI fw_payload payload).
 #
 # There is no BSP description for this machine in yocto-kernel-cache, so
 # the configuration is the defconfig below (expanded with alldefconfig)

@@ -27,12 +27,13 @@
 //       exit code through $fatal.
 `timescale 1ns / 1ps
 
-module tb_avl;
-    localparam int TCK_PS = 8000;
-
+// TCK_PS: clock period in ps (Makefile -G, from SYS_HZ)
+module tb_avl #(
+    parameter int TCK_PS = 8000
+);
     reg clk = 1'b0;
     reg rst_n = 1'b1;
-    always #4 clk = ~clk;                  // 125 MHz
+    always #(TCK_PS / 2000.0) clk = ~clk;   // TCK_PS (default 8000 ps = 125 MHz)
     initial #1 rst_n = 1'b0;               // asynchronous reset edge before the first clock
 
     // Avalon master signals
@@ -421,9 +422,9 @@ module tb_avl;
     // ------------------------------------------------------------------
     function automatic string lat_line(int tag, string name);
         if (!lat_n.exists(tag)) return $sformatf("  %-34s n=0", name);
-        return $sformatf("  %-34s n=%0d min %0d max %0d mean %0.2f clk (%0d..%0d ns)%s", name,
+        return $sformatf("  %-34s n=%0d min %0d max %0d mean %0.2f clk (%0.1f..%0.1f ns)%s", name,
                          lat_n[tag], lat_min[tag], lat_max[tag], real'(lat_sum[tag]) / lat_n[tag],
-                         lat_min[tag] * 8, lat_max[tag] * 8,
+                         lat_min[tag] * TCK_PS / 1000.0, lat_max[tag] * TCK_PS / 1000.0,
                          lat_n_ref.exists(tag) ? $sformatf(", %0d sample(s) with REF excluded", lat_n_ref[tag]) : "");
     endfunction
 
@@ -468,7 +469,7 @@ module tb_avl;
                  n_rd, n_wr, n_chk_bytes, n_mem_chk);
         $display("E24A waitrequest: %0d request cycles stalled, %0d accepted; max outstanding reads %0d",
                  wait_cycles, acc_cycles, max_pend);
-        $display("E24A latency, Avalon accept edge -> readdatavalid edge (1 clk = 8 ns):");
+        $display("E24A latency, Avalon accept edge -> readdatavalid edge (1 clk = %0.3f ns):", TCK_PS / 1000.0);
         $display("%s", lat_line(T_IDLE,        "single read after idle"));
         $display("%s", lat_line(T_LINE_FIRST,  "line: first read (idle)"));
         $display("%s", lat_line(T_LINE_LAST,   "line: 16th read"));
@@ -478,15 +479,15 @@ module tb_avl;
         $display("%s", lat_line(T_MISS_ROW,    "read, other row same bank (miss)"));
         $display("%s", lat_line(T_MISS_BANK,   "read, other bank (miss)"));
         if (line_n > 0)
-            $display("E24A line (16 reads, 64 B) first accept -> last data: min %0d max %0d mean %0.2f clk = %0d..%0d ns (%0d lines w/o REF)",
-                     line_min, line_max, real'(line_sum) / line_n, line_min * 8, line_max * 8, line_n);
+            $display("E24A line (16 reads, 64 B) first accept -> last data: min %0d max %0d mean %0.2f clk = %0.1f..%0.1f ns (%0d lines w/o REF)",
+                     line_min, line_max, real'(line_sum) / line_n, line_min * TCK_PS / 1000.0, line_max * TCK_PS / 1000.0, line_n);
         if (wl_n > 0)
-            $display("E24A write line + read line: first write accept -> last read data %0d..%0d clk = %0d..%0d ns",
-                     wl_min, wl_max, wl_min * 8, wl_max * 8);
+            $display("E24A write line + read line: first write accept -> last read data %0d..%0d clk = %0.1f..%0.1f ns",
+                     wl_min, wl_max, wl_min * TCK_PS / 1000.0, wl_max * TCK_PS / 1000.0);
         if (long_n > 1)
             $display("E24A long stream: %0d reads accepted in %0d clk (%0.3f req/clk, %0.1f MB/s), %0d REF during the stream",
                      long_n, long_t1 - long_t0 + 1, real'(long_n) / (long_t1 - long_t0 + 1),
-                     real'(long_n) * 4.0 * 125.0 / (long_t1 - long_t0 + 1), long_ref1 - long_ref0);
+                     real'(long_n) * 4.0 * (1.0e6 / TCK_PS) / (long_t1 - long_t0 + 1), long_ref1 - long_ref0);
         u_mem.report();
         cov_ok = u_mem.coverage_ok();
         if (n_err == 0 && u_mem.errors == 0 && cov_ok && max_pend <= 7) begin

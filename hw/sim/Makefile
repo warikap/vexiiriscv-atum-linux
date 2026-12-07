@@ -25,16 +25,20 @@
 # (AXI4, in-order responses as behind the PD Avalon slave).
 #   model-soc      build build/model_soc/Vvexii_axi
 #   rom            boot ROM rebuilt from hw/bootrom into build/rom (only
-#                  to compare with the tracked hw/bootrom/bootrom.mem; the
-#                  tests run the tracked bootrom.mem)
-#   rom-133        boot ROM with CPU_HZ=133333333 into build/rom-133
+#                  to compare with the tracked ROM image; the tests run the
+#                  tracked image). ROM_CPU_HZ / ROM_UART_BAUD (empty = the
+#                  bootrom Makefile defaults) select the clock / console
+#                  rate of the rebuild
+#   rom-var        boot ROM with CPU_HZ=$(VAR_HZ) UART_BAUD=$(VAR_BAUD) into
+#                  build/rom-<VAR_HZ>-<VAR_BAUD> (test-rom-variants)
 #   hello          hw/bootrom/examples/hello built into build/hello
 #   soc-progs      bare-metal test programs tests/{timer,plic,mtopi}
 #   test           every test of TESTS (rc 0 = PASS), logs build/logs/
 #   test-<name>    one test (tests/run.sh <name>): rom-banner rom-hello
 #                  rom-neg rom-load rom-reset axi-w-before-aw timer plic
 #                  mtopi opensbi opensbi-reboot (E4-VS),
-#                  rom-banner-133 (not in TESTS)
+#                  rom-variants (not in TESTS: ROM clock / console rate
+#                  variants ROM_VARIANTS, see tests/run.sh)
 #   opensbi-stub   stub ROMs of test-opensbi* (tests/opensbi/stub.S)
 #   opensbi-variants  OpenSBI built from a copy of sw/opensbi in
 #                  build/osbi-copy: default options (reproducibility of
@@ -42,7 +46,12 @@
 # Parameters: TESTS="...", JITTER=1 (random AXI ready/valid delays in all
 # runs), TRACE=1 (FST per run), ROM_IMG=<file>, OSBI_FW=<fw_payload.bin>,
 # OSBI_VARIANTS="base jitter ooo jitter-ooo" (bus variants of
-# test-opensbi), OSBI_MAX_CYCLES=<n> (timeout per OpenSBI run, default
+# test-opensbi), ROM_CPU_HZ=<Hz> ROM_UART_BAUD=<bd> (clock / console rate
+# the ROM image ROM_IMG was built for; default: the bootrom Makefile
+# defaults, or variants.mk VARIANT_125_* for bootrom-125.mem),
+# ROM_VARIANTS="<Hz>:<bd> ..." (test-rom-variants), OSBI_DTB=<dtb> (DTB
+# embedded in OSBI_FW, default <OpenSBI build>/atum-vexii.dtb: timer and
+# console expectations of test-opensbi), OSBI_MAX_CYCLES=<n> (timeout per OpenSBI run, default
 # 200000000), OSBI_TX_CYCLES=<n> (fast console: fixed UART character time
 # in cycles instead of 16 x divisor x 10; the divisor programmed by
 # OpenSBI is still checked)
@@ -144,7 +153,7 @@ e12-pd: $(E12)/obj/Vtb_top $(E12)/test.hex
 
 clean:
 	rm -rf $(BUILD)/e12 $(BUILD)/model_soc $(BUILD)/model_soc.build.log $(BUILD)/prog \
-		$(BUILD)/rom $(BUILD)/rom-133 $(BUILD)/hello $(BUILD)/logs $(BUILD)/frames $(BUILD)/osbi-copy
+		$(BUILD)/rom $(BUILD)/rom-133 $(BUILD)/rom-[0-9]* $(BUILD)/hello $(BUILD)/logs $(BUILD)/frames $(BUILD)/osbi-copy
 
 ###################################################################
 # E2.3: SoC model (tb/tb_soc.cpp) and tests (tests/run.sh)
@@ -160,19 +169,25 @@ SOC_MODEL   := $(SOC_DIR)/Vvexii_axi
 JITTER      ?= 0
 TRACE       ?= 0
 ROM_IMG     ?= $(ROM_SRC)/bootrom.mem
+ROM_CPU_HZ  ?=
+ROM_UART_BAUD ?=
+ROM_VARIANTS ?=
+VAR_HZ      ?=
+VAR_BAUD    ?=
+OSBI_DTB    ?=
 OSBI_FW     ?= $(REPO)/sw/opensbi/build/platform/generic/firmware/fw_payload.bin
 OSBI_VARIANTS ?=
 OSBI_MAX_CYCLES ?=
 OSBI_TX_CYCLES ?=
 TESTS       ?= rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw timer plic mtopi opensbi opensbi-reboot
 TEST_NAMES  := $(sort $(TESTS) rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw \
-               timer plic mtopi opensbi opensbi-reboot rom-banner-133)
+               timer plic mtopi opensbi opensbi-reboot rom-variants)
 
 SOC_VFLAGS  := --cc --exe --build -j 0 -O3 --x-assign fast --x-initial fast \
                --trace-fst --top-module vexii_axi -Wno-fatal -Wno-lint -Wno-style \
                -CFLAGS "-O2 -std=c++17" -Mdir $(SOC_DIR) -o Vvexii_axi
 
-.PHONY: model-soc rom rom-133 hello soc-progs opensbi-stub test FORCE
+.PHONY: model-soc rom rom-var hello soc-progs opensbi-stub test FORCE
 
 model-soc: $(SOC_MODEL)
 
@@ -185,11 +200,14 @@ $(SOC_MODEL): tb/tb_soc.cpp $(NETLIST) $(RAMS) $(WRAPPER)
 # Boot ROM rebuilt from the sources into build/ (hw/bootrom is not written)
 rom: FORCE
 	$(MAKE) -s -C $(ROM_SRC) BUILD=$(BUILD)/rom \
+		$(if $(ROM_CPU_HZ),CPU_HZ=$(ROM_CPU_HZ)) $(if $(ROM_UART_BAUD),UART_BAUD=$(ROM_UART_BAUD)) \
 		$(BUILD)/rom/bootrom.elf $(BUILD)/rom/bootrom.bin $(BUILD)/rom/bootrom.mem
 
-rom-133: FORCE
-	$(MAKE) -s -C $(ROM_SRC) BUILD=$(BUILD)/rom-133 CPU_HZ=133333333 \
-		$(BUILD)/rom-133/bootrom.elf $(BUILD)/rom-133/bootrom.bin $(BUILD)/rom-133/bootrom.mem
+ROM_VAR_DIR := $(BUILD)/rom-$(VAR_HZ)-$(VAR_BAUD)
+rom-var: FORCE
+	@test -n "$(VAR_HZ)" -a -n "$(VAR_BAUD)" || { echo "rom-var: VAR_HZ and VAR_BAUD required"; exit 1; }
+	$(MAKE) -s -C $(ROM_SRC) BUILD=$(ROM_VAR_DIR) CPU_HZ=$(VAR_HZ) UART_BAUD=$(VAR_BAUD) \
+		$(ROM_VAR_DIR)/bootrom.elf $(ROM_VAR_DIR)/bootrom.bin $(ROM_VAR_DIR)/bootrom.mem
 
 hello: FORCE
 	$(MAKE) -s -C $(ROM_SRC)/examples/hello BUILD=$(BUILD)/hello $(BUILD)/hello/hello.elf $(BUILD)/hello/hello.bin
@@ -248,6 +266,7 @@ test: model-soc
 
 $(addprefix test-,$(TEST_NAMES)): test-%: FORCE
 	BUILD="$(BUILD)" MAKE="$(MAKE)" CROSS="$(CROSS)" JITTER=$(JITTER) TRACE=$(TRACE) ROM_IMG="$(ROM_IMG)" \
+	ROM_CPU_HZ="$(ROM_CPU_HZ)" ROM_UART_BAUD="$(ROM_UART_BAUD)" ROM_VARIANTS="$(ROM_VARIANTS)" OSBI_DTB="$(OSBI_DTB)" \
 	OSBI_FW="$(OSBI_FW)" OSBI_VARIANTS="$(OSBI_VARIANTS)" OSBI_MAX_CYCLES="$(OSBI_MAX_CYCLES)" \
 	OSBI_TX_CYCLES="$(OSBI_TX_CYCLES)" tests/run.sh $*
 

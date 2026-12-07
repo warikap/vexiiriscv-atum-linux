@@ -32,14 +32,14 @@
 module tb_axi #(
     parameter int RD_IC = 4,
     parameter int WR_IC = 4,
-    parameter int COMB_IC = 4
+    parameter int COMB_IC = 4,
+    parameter int TCK_PS = 8000         // clock period in ps (Makefile -G, from SYS_HZ)
 );
-    localparam int TCK_PS = 8000;
     localparam [31:0] BASE = 32'h8000_0000;
 
     reg clk = 1'b0;
     reg rst_n = 1'b1;
-    always #4 clk = ~clk;
+    always #(TCK_PS / 2000.0) clk = ~clk;   // TCK_PS (default 8000 ps = 125 MHz)
     initial #1 rst_n = 1'b0;
 
     // AXI
@@ -425,9 +425,9 @@ module tb_axi #(
     // ------------------------------------------------------------------
     function automatic string mline(int tag, string name);
         if (!m_n.exists(tag)) return $sformatf("  %-36s n=0", name);
-        return $sformatf("  %-36s n=%0d first beat %0d..%0d clk, last beat %0d..%0d clk (%0d..%0d ns)", name,
+        return $sformatf("  %-36s n=%0d first beat %0d..%0d clk, last beat %0d..%0d clk (%0.1f..%0.1f ns)", name,
                          m_n[tag], m_first_min[tag], m_first_max[tag], m_last_min[tag], m_last_max[tag],
-                         m_last_min[tag] * 8, m_last_max[tag] * 8);
+                         m_last_min[tag] * TCK_PS / 1000.0, m_last_max[tag] * TCK_PS / 1000.0);
     endfunction
 
     bit cov_ok;
@@ -457,7 +457,7 @@ module tb_axi #(
         $display("E24X master: issuing capability read %0d write %0d combined %0d; max in flight read %0d write %0d total %0d",
                  RD_IC, WR_IC, COMB_IC, max_rd_busy, max_wr_busy, max_busy);
         $display("E24X s1: max outstanding reads %0d (slave declares 7)", s1_pend_max);
-        $display("E24X latency from the AR/AW handshake edge (1 clk = 8 ns, rready = 1):");
+        $display("E24X latency from the AR/AW handshake edge (1 clk = %0.3f ns, rready = 1):", TCK_PS / 1000.0);
         $display("%s", mline(T_IDLE_LINE,   "line read (16 beats) after idle"));
         $display("%s", mline(T_B2B_LINE,    "line read, 4 lines back to back"));
         $display("%s", mline(T_B2B8,        "line read, 8 lines back to back"));
@@ -466,7 +466,7 @@ module tb_axi #(
         for (int g = 0; g < 2; g++)
             if (b2b_n[g] > 0)
                 $display("E24X %0d lines (%0d B) back to back: first AR -> last RLAST %0d..%0d clk (%0d groups, %0.1f MB/s at the best)",
-                         4 << g, 256 << g, b2b_min[g], b2b_max[g], b2b_n[g], (256.0 * (1 << g)) * 125.0 / b2b_min[g]);
+                         4 << g, 256 << g, b2b_min[g], b2b_max[g], b2b_n[g], (256.0 * (1 << g)) * (1.0e6 / TCK_PS) / b2b_min[g]);
         u_mem.report();
         cov_ok = u_mem.coverage_ok();
         if (n_err == 0 && u_mem.errors == 0 && cov_ok && s1_pend_max <= 7) begin

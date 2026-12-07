@@ -3,7 +3,7 @@
 // and the DRAM_CLK DDIO removed, everything else unchanged) with the boot
 // ROM image hw/bootrom/bootrom.mem, the generated SDRAM controller and
 // sdram_model.sv (IS42VM32160G-6 + timing monitor) on the SDRAM conduit.
-// 125 MHz, one clock; DRAM_CLK phase / I/O delays are not modelled.
+// One clock, period TCK_PS (Makefile -G, from SYS_HZ of the system); DRAM_CLK phase / I/O delays are not modelled.
 //
 // The console is taken from the UART THR writes (DLAB = 0). The run ends
 // after the boot memtest line ("DDR test ... PASS (...)" or "... FAIL:
@@ -13,10 +13,12 @@
 //           SDRAM model fault injection (+fault_rd_hi / +fault_wr_hi)
 `timescale 1ns / 1ps
 
-module tb_soc;
+module tb_soc #(
+    parameter int TCK_PS = 8000
+);
     reg clk = 1'b0;
     reg rst_n = 1'b1;
-    always #4 clk = ~clk;
+    always #(TCK_PS / 2000.0) clk = ~clk;   // TCK_PS (default 8000 ps = 125 MHz)
     initial #1 rst_n = 1'b0;
 
     wire [12:0] zs_addr; wire [1:0] zs_ba; wire zs_cas_n, zs_cke, zs_cs_n, zs_ras_n, zs_we_n;
@@ -52,7 +54,7 @@ module tb_soc;
         .uart_modem_out2_n   (out2_n)
     );
 
-    sdram_model #(.TCK_PS(8000)) u_mem (
+    sdram_model #(.TCK_PS(TCK_PS)) u_mem (
         .clk(clk), .pwr_ok(rst_n), .cke(zs_cke), .cs_n(zs_cs_n), .ras_n(zs_ras_n),
         .cas_n(zs_cas_n), .we_n(zs_we_n), .ba(zs_ba), .a(zs_addr), .dqm(zs_dqm),
         .dq(zs_dq), .ctl_oe(dut.sdram.sdram.oe)
@@ -106,7 +108,7 @@ module tb_soc;
         wait (done);
         repeat (10) @(posedge clk);
         if (line.len() != 0) $display("UART (no newline yet): %s", line);
-        $display("E24S cycles %0d (%0.3f ms), memtest: \"%s\"", cyc, cyc * 8.0e-6, memtest_line);
+        $display("E24S cycles %0d (%0.3f ms), memtest: \"%s\"", cyc, cyc * TCK_PS * 1.0e-9, memtest_line);
         u_mem.report();
         void'(u_mem.coverage_ok());
         if (contains(memtest_line, " PASS (") && u_mem.errors == 0) begin

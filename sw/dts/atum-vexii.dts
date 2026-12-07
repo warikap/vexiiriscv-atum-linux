@@ -18,6 +18,15 @@
  * format (value in angle brackets, semicolon, then the SYS_HZ comment)
  * on one line.
  *
+ * Console rate: the three values that hold it carry the marker comment
+ * CONSOLE_BAUD (stdout-path, bootargs, current-speed of the UART).
+ * sw/opensbi/Makefile (CONSOLE_BAUD, default 921600) and the Yocto recipe
+ * atum-vexii-dtb (ATUM_CONSOLE_BAUD) replace the number that follows ':',
+ * ',' or '<' on each marked line. Keep this file at 921600 (the default:
+ * divisor 9 at 133.33 MHz; the 125 MHz fallback uses 460800, divisor 17),
+ * one marker per line. It must equal UART_BAUD of hw/bootrom: OpenSBI
+ * reprograms the divisor from current-speed, Linux from the console= rate.
+ *
  * Memory map (see README.md):
  *   0x0000_0000  boot ROM (on-chip RAM, not described: firmware never
  *                touches it after the jump)
@@ -56,14 +65,14 @@
 	};
 
 	chosen {
-		stdout-path = "serial0:115200n8";
+		stdout-path = "serial0:921600n8"; /* CONSOLE_BAUD */
 		/*
 		 * Plain "earlycon" takes the UART from stdout-path (8250 MMIO32
 		 * driver, matched on the "ns16550a" entry of the compatible
 		 * list, no SBI dependency). earlycon=sbi would need
 		 * CONFIG_RISCV_SBI_V01 in Linux 6.6 (DBCN earlycon is 6.8+).
 		 */
-		bootargs = "console=ttyS0,115200 earlycon";
+		bootargs = "console=ttyS0,921600 earlycon"; /* CONSOLE_BAUD */
 	};
 
 	cpus {
@@ -160,8 +169,9 @@
 		 *     interrupt through AFR/TX_LOW);
 		 *   - OpenSBI (fdt_serial_uart8250) and the Linux earlycon
 		 *     match "ns16550a".
-		 * Divisor 72 at 133.33 MHz: 115 741 bd (+0.47 %); 68 at
-		 * 125 MHz: 114 890 bd (-0.27 %). Level interrupt,
+		 * Console 921 600 bd at 133.33 MHz: divisor 9, 925 926 bd
+		 * (+0.47 %); fallback 460 800 bd at 125 MHz: divisor 17,
+		 * 459 559 bd (-0.27 %). Level interrupt,
 		 * Platform Designer IRQ 0 = PLIC source 1.
 		 */
 		uart0: serial@92000000 {
@@ -170,7 +180,7 @@
 			reg-shift = <2>;
 			reg-io-width = <4>;
 			clock-frequency = <133333333>; /* SYS_HZ */
-			current-speed = <115200>;
+			current-speed = <921600>; /* CONSOLE_BAUD */
 			fifo-size = <32>;
 			interrupt-parent = <&plic>;
 			interrupts = <1>;

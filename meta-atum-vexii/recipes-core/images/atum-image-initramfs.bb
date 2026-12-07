@@ -12,9 +12,10 @@ LICENSE = "MIT"
 # few KB, kept so that "localhost" and service names resolve for tools
 # that ask); atum-volatile (rcS.d/S01: /var/volatile/{log,tmp} and
 # /run/lock on the tmpfs mounts, in place of initscripts'
-# populate-volatile.sh). No network packages (v1 has no Ethernet): no
+# populate-volatile.sh); atum-console (rcS.d/S02: RX FIFO trigger level
+# of the console UART, ATUM_CONSOLE_RX_TRIG). No network packages (v1 has no Ethernet): no
 # busybox-udhcpc, no network or SSH scripts, no dropbear.
-PACKAGE_INSTALL = "base-files base-passwd netbase busybox busybox-mdev busybox-inittab atum-volatile ${ROOTFS_BOOTSTRAP_INSTALL}"
+PACKAGE_INSTALL = "base-files base-passwd netbase busybox busybox-mdev busybox-inittab atum-volatile atum-console ${ROOTFS_BOOTSTRAP_INSTALL}"
 
 # Only the features requested in atum-vexii.yml (empty-root-password).
 # bitbake.conf adds EXTRA_IMAGE_FEATURES with "+=" before the recipe is

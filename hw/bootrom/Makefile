@@ -30,9 +30,12 @@
 #          CPU_HZ=<Hz> (default 133333333: the single system clock; the
 #          125000000 fallback image is built by variants.mk, 'hex125';
 #          166666667 later, stage 5b),
-#          UART_BAUD=<bd> (default 115200; divisor = round(CPU_HZ / 16 /
-#          UART_BAUD): 68 at 125 MHz (-0.27 %), 72 at 133.33 MHz (+0.47 %),
-#          90 at 166.67 MHz (+0.47 %); 'make info' prints it),
+#          UART_BAUD=<bd> (default 921600, the console rate of the whole
+#          system: OpenSBI CONSOLE_BAUD, Yocto ATUM_CONSOLE_BAUD,
+#          tools/uart_load.py; the 125 MHz image of variants.mk uses
+#          460800; divisor = round(CPU_HZ / 16 / UART_BAUD): 9 at
+#          133.33 MHz / 921600 bd (925926 bd, +0.47 %), 17 at 125 MHz /
+#          460800 bd (459559 bd, -0.27 %); 'make info' prints it),
 #          BOOTROM_VERSION=<string>, BUILD_DATE=<string>
 #
 # BOOTROM_VERSION defaults to "src-" + the first 8 hex digits of a sha256
@@ -58,7 +61,7 @@ ROM_IMAGE_MAX := 28672
 
 MEMTEST_SIZE    ?= 0x100000
 CPU_HZ          ?= 133333333
-UART_BAUD       ?= 115200
+UART_BAUD       ?= 921600
 SRC_HASH_FILES   = $(sort $(wildcard *.c *.h *.S *.ld) Makefile \
                    $(filter-out %.pyc scripts/__pycache__,$(wildcard scripts/*)))
 BOOTROM_VERSION ?= src-$(shell sha256sum $(SRC_HASH_FILES) | sha256sum | cut -c1-8)

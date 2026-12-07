@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Console UART tuning, run from /etc/init.d/rcS (BusyBox init "sysinit",
+# after /sys is mounted and before the getty on the console is respawned).
+#
+# RX FIFO trigger level of the altera_16550_uart (8250 driver, 32-byte RX
+# FIFO, no RTS/CTS): the driver default is 16 bytes, which leaves only 16
+# bytes (about 173 us at 921600 bd) of interrupt latency headroom, and
+# pasted text loses characters (RX FIFO overrun). A lower trigger level
+# gives the kernel more time to empty the FIFO. The value comes from
+# ATUM_CONSOLE_RX_TRIG in the machine configuration; the driver accepts
+# 1, 8, 16 or 30 for this UART (other values are rounded up).
+#
+# Never fails the boot: a missing sysfs attribute or a rejected value only
+# prints a warning (console and kernel log).
+
+TTY="@ATUM_CONSOLE_TTY@"
+RX_TRIG="@ATUM_CONSOLE_RX_TRIG@"
+ATTR="/sys/class/tty/${TTY}/rx_trig_bytes"
+
+warn() {
+	echo "atum-console: warning: $*" >&2
+	[ -w /dev/kmsg ] && echo "atum-console: warning: $*" > /dev/kmsg
+}
+
+case "$1" in
+start|restart)
+	[ -n "$RX_TRIG" ] || exit 0
+	if [ ! -e "$ATTR" ]; then
+		warn "$ATTR not found, RX trigger level not set"
+	elif ! echo "$RX_TRIG" > "$ATTR" 2>/dev/null; then
+		warn "cannot set $ATTR to $RX_TRIG"
+	else
+		[ -w /dev/kmsg ] && echo "atum-console: ${TTY} rx_trig_bytes=$(cat "$ATTR")" > /dev/kmsg
+	fi
+	;;
+stop) ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+exit 0
