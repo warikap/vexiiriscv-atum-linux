@@ -31,8 +31,9 @@ Flash (MT25QU128, 16 MB, reachable only through the SDM): FPGA bitstream
 from `0x00200000`, boot image from `0x00400000` (12 MB available). The ROM
 talks to the SDM through the Mailbox Client IP at `0x9600_0000`
 (`hw/bootrom/mbox.{h,c}`): `QSPI_OPEN` (0x32), `QSPI_SET_CS` (0x34, arg 0),
-`QSPI_READ` (0x3A, byte offset + word count, 256 words per command by
-default, `QSPI_CHUNK_WORDS`), `QSPI_CLOSE` (0x33). Each command has a 2 s
+`QSPI_READ` (0x3A, byte offset + word count, 1024 words per command by
+default, `QSPI_CHUNK_WORDS`, 256 after a failed first large read),
+`QSPI_CLOSE` (0x33). Each command has a 2 s
 timeout; `QSPI_CLOSE` is always sent once `QSPI_OPEN` was. Every error
 (no mailbox, SDM error code, timeout, bad magic or crc) is printed and the
 ROM falls back to the UART loader.
@@ -63,7 +64,7 @@ the SDM):
 
 ```
 sw[0]=1: boot from QSPI flash
-QSPI: boot image at flash offset 0x00400000, 256 words per READ
+QSPI: boot image at flash offset 0x00400000, 1024 words per READ
 QSPI: OPEN response 0x09000000, code 0x00000000
 QSPI: OPEN + SET_CS in 0 ms
 QSPI: segment 1 at 0x00400000: magic 0x4c565242
@@ -74,7 +75,7 @@ QSPI: segment 2 at 0x00942330: magic 0x4c565242
 QSPI:   load 0x80000000 size 267392 entry 0x80000000 (last)
 .
 QSPI: segment 2 crc 0xa3179409 OK
-QSPI: 5781400 B in <ms> ms (<KB/s> KB/s), 2 segments
+QSPI: 5781400 B in <ms> ms (<KB/s> KB/s), 2 segments, 1024 words per READ
 Jumping to 0x80000000
 ```
 

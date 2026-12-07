@@ -60,16 +60,28 @@ static uint32_t ms_since(uint64_t t0)
     return (uint32_t)((CYCLES64() - t0) >> 6) / (CPU_HZ / 64000u);
 }
 
-/* "<bytes> B in <ms> ms (<KB/s> KB/s)" */
+/* "<bytes> B in <ms> ms (<KB/s> KB/s)". KB/s = bytes * 1000 / 1024 / ms
+ * = bytes * 125 / (ms * 128), exact in 32 bits for bytes < 34 MB (the
+ * flash holds 16 MB) and ms < 33 554 432 (9 hours); "-" for ms = 0 */
 static void put_rate(uint32_t bytes, uint32_t ms)
 {
     uart_putdec(bytes);
     uart_puts(" B in ");
     uart_putdec(ms);
     uart_puts(" ms (");
-    uart_putdec(ms ? (bytes >> 10) * 1000u / ms : 0);    /* bytes < 16 MB */
+    if (ms)
+        uart_putdec(bytes * 125u / (ms * 128u));
+    else
+        uart_puts("-");
     uart_puts(" KB/s)");
 }
+
+/* Words per READ of the boot path: QSPI_CHUNK_WORDS, lowered once (per
+ * flash_boot_load) to QSPI_FALLBACK_WORDS when the first READ larger
+ * than QSPI_FALLBACK_WORDS fails; big_read_ok is set by the first such
+ * READ that succeeds, after which an error is final */
+static uint32_t chunk_words;
+static int big_read_ok;
 
 /* Probe the mailbox, then OPEN (one retry after CLOSE when the SDM
  * refuses it, e.g. left open by an interrupted earlier run) and SET_CS.
@@ -175,9 +187,27 @@ static const char *load_frame(uint32_t off, uint32_t seg,
 
     for (uint32_t done = 0; done < words; ) {
         uint32_t n = words - done;
-        if (n > QSPI_CHUNK_WORDS)
-            n = QSPI_CHUNK_WORDS;
-        if ((rc = qspi_read_words(src + 4u * done, dst + done, n, &state)) != 0) {
+        if (n > chunk_words)
+            n = chunk_words;
+        /* mbox_cmd folds the words it received into state even when the
+         * command fails (short or cut response): kept for a retry */
+        const uint32_t saved = state;
+        rc = qspi_read_words(src + 4u * done, dst + done, n, &state);
+        if (rc != 0 && !big_read_ok && n > QSPI_FALLBACK_WORDS) {
+            uart_puts("\n");
+            report("READ", rc);
+            uart_puts("QSPI:   READ of ");
+            uart_putdec(n);
+            uart_puts(" words at flash offset ");
+            uart_puthex(src + 4u * done);
+            uart_puts(" failed, retrying with ");
+            uart_putdec(QSPI_FALLBACK_WORDS);
+            uart_puts(" words per READ\n");
+            chunk_words = QSPI_FALLBACK_WORDS;
+            state = saved;
+            continue;
+        }
+        if (rc != 0) {
             uart_puts("\n");
             report("READ", rc);
             uart_puts("QSPI:   at flash offset ");
@@ -185,6 +215,8 @@ static const char *load_frame(uint32_t off, uint32_t seg,
             uart_puts("\n");
             return "READ failed";
         }
+        if (n > QSPI_FALLBACK_WORDS)
+            big_read_ok = 1;
         done += n;
         *progress += 4u * n;
         while (*progress >= FLASH_PROGRESS) {
@@ -232,6 +264,8 @@ const char *flash_boot_load(uint32_t *entry)
     uint32_t off, seg, total = 0, progress = 0;
     int opened;
 
+    chunk_words = QSPI_CHUNK_WORDS;
+    big_read_ok = 0;
     uart_puts("QSPI: boot image at flash offset ");
     uart_puthex(FLASH_IMG_OFFSET);
     uart_puts(", ");
@@ -266,7 +300,9 @@ const char *flash_boot_load(uint32_t *entry)
     put_rate(total, ms);
     uart_puts(", ");
     uart_putdec(seg);
-    uart_puts(seg == 1u ? " segment\n" : " segments\n");
+    uart_puts(seg == 1u ? " segment, " : " segments, ");
+    uart_putdec(chunk_words);
+    uart_puts(" words per READ\n");
     *entry = h.entry;
 
 out:
@@ -323,6 +359,50 @@ static void dev_reg(uint32_t op)
     uart_puts("\n");
 }
 
+/* Read 256 KB from FLASH_IMG_OFFSET into the SDRAM with chunk words
+ * per READ; print the rate, the time per READ and the crc, or the error
+ * (the next size is tried anyway) */
+static void read_test(uint32_t chunk)
+{
+    const uint32_t bytes = 256u * 1024u;
+    const uint32_t reads = bytes / 4u / chunk;   /* chunk divides 65536 */
+    uint32_t crc = 0xffffffffu, done, n;
+    int rc = 0;
+
+    const uint64_t t0 = CYCLES64();
+    for (done = 0; done < bytes / 4u; done += n) {
+        n = bytes / 4u - done;
+        if (n > chunk)
+            n = chunk;
+        rc = qspi_read_words(FLASH_IMG_OFFSET + 4u * done,
+                             (uint32_t *)DDR_PTR(DDR_BASE) + done, n, &crc);
+        if (rc != 0)
+            break;
+    }
+    const uint32_t ms = ms_since(t0);
+
+    uart_puts("QSPI: read test ");
+    if (chunk < 1000u)
+        uart_putc(' ');
+    uart_putdec(chunk);
+    uart_puts(" words/READ: ");
+    if (rc != 0) {
+        uart_puts("READ ");
+        uart_putdec(done / chunk + 1u);
+        uart_puts(" of ");
+        uart_putdec(reads);
+        uart_puts(" failed\n");
+        report("READ", rc);
+        return;
+    }
+    put_rate(bytes, ms);
+    uart_puts(", ");
+    uart_putdec(ms * 1000u / reads);
+    uart_puts(" us/READ, crc ");
+    uart_puthex(~crc);
+    uart_puts("\n");
+}
+
 void flash_diag(void)
 {
     uint32_t space, lvl, isr, ier;
@@ -365,28 +445,12 @@ void flash_diag(void)
     uart_puts("QSPI: bitstream area\n");
     hexdump(FLASH_BITSTREAM);
 
-    /* Throughput: 256 KB from the image area into the SDRAM */
-    const uint32_t bytes = 256u * 1024u;
-    uint32_t crc = 0xffffffffu;
-    int rc = 0;
-    const uint64_t t0 = CYCLES64();
-    for (uint32_t done = 0, n; done < bytes / 4u && rc == 0; done += n) {
-        n = bytes / 4u - done;
-        if (n > QSPI_CHUNK_WORDS)
-            n = QSPI_CHUNK_WORDS;
-        rc = qspi_read_words(FLASH_IMG_OFFSET + 4u * done,
-                             (uint32_t *)DDR_PTR(DDR_BASE) + done, n, &crc);
-    }
-    const uint32_t ms = ms_since(t0);
-    if (rc != 0) {
-        report("READ", rc);
-    } else {
-        uart_puts("QSPI: read test ");
-        put_rate(bytes, ms);
-        uart_puts(", crc ");
-        uart_puthex(~crc);
-        uart_puts("\n");
-    }
+    /* Throughput: 256 KB from the image area into the SDRAM, once for
+     * each READ size (independent of the boot path's QSPI_CHUNK_WORDS);
+     * the crc must be the same for all sizes */
+    static const uint16_t sizes[] = { 128, 256, 512, 1024 };
+    for (uint32_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++)
+        read_test(sizes[k]);
 
 out:
     if (opened) {

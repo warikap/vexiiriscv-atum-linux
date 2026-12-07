@@ -75,7 +75,8 @@
  *   'f'  boot from the QSPI flash now (as with sw[0] = 1 at reset)
  *   'q'  QSPI flash diagnostic: mailbox status, OPEN/SET_CS, flash ID,
  *        hexdump of the first 64 B at 0x00400000 (boot image) and at
- *        0x00200000 (bitstream), 256 KB read throughput, CLOSE
+ *        0x00200000 (bitstream), 256 KB read throughput with 128,
+ *        256, 512 and 1024 words per READ, CLOSE
  *   'h'  print help
  * Every other byte is ignored. None of the command bytes occurs in the
  * magic. An RX overrun/framing error seen while a magic prefix is being

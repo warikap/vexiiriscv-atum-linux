@@ -23,7 +23,9 @@
  * Load the image from the flash into the SDRAM: probe the mailbox,
  * QSPI_OPEN, QSPI_SET_CS(0), every frame (header checked like a UART
  * header, payload read in QSPI_CHUNK_WORDS commands straight to its load
- * address with the crc32 computed on the fly, crc verified), and
+ * address with the crc32 computed on the fly, crc verified; when the
+ * first READ larger than QSPI_FALLBACK_WORDS fails, once more and from
+ * then on with QSPI_FALLBACK_WORDS per READ), and
  * QSPI_CLOSE in every case once OPEN has been sent. Prints the progress,
  * the OPEN result, magic, sizes, load time and throughput.
  * Returns NULL with *entry set (last frame), else a short reason (the
@@ -33,7 +35,9 @@ const char *flash_boot_load(uint32_t *entry);
 
 /* ROM menu 'q': OPEN/SET_CS, flash ID registers, hexdump of the first
  * 64 B at FLASH_IMG_OFFSET and at FLASH_BITSTREAM, a 256 KB read
- * throughput test into the SDRAM (at DDR_BASE), CLOSE */
+ * throughput test into the SDRAM (at DDR_BASE) with 128, 256, 512 and
+ * 1024 words per READ (KB/s, us per READ, crc; a refused size is
+ * reported and the next one tried), CLOSE */
 void flash_diag(void);
 
 /* Provided by main.c: called every FLASH_PROGRESS bytes of payload */

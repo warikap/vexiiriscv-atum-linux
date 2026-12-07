@@ -34,8 +34,8 @@
 #   hello          hw/bootrom/examples/hello built into build/hello
 #   soc-progs      bare-metal test programs tests/{timer,plic,mtopi}
 #   test           every test of TESTS (rc 0 = PASS), logs build/logs/
-#   test-qspi      E6.2 QSPI boot tests QSPI_TESTS (tests/qspi.sh): qspi-boot
-#                  qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0
+#   test-qspi      E6.2/E6.4 QSPI boot tests QSPI_TESTS (tests/qspi.sh):
+#                  qspi-boot qspi-chunk qspi-diag qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0
 #                  qspi-nodev qspi-preopen qspi-opensbi; mailbox / SDM /
 #                  flash model in tb/tb_soc.cpp (+flash=, +sw=, +mbx_*)
 #   mbx-progs      mailbox model self-test programs (tests/mbx, test-mbx-model,
@@ -189,7 +189,7 @@ OSBI_MAX_CYCLES ?=
 OSBI_TX_CYCLES ?=
 TESTS       ?= rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw timer plic mtopi opensbi opensbi-reboot \
                mbx-model
-QSPI_TESTS  ?= qspi-boot qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0 qspi-nodev qspi-preopen qspi-opensbi
+QSPI_TESTS  ?= qspi-boot qspi-chunk qspi-diag qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0 qspi-nodev qspi-preopen qspi-opensbi
 TEST_NAMES  := $(sort $(TESTS) rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw \
                timer plic mtopi opensbi opensbi-reboot rom-variants mbx-model $(QSPI_TESTS))
 

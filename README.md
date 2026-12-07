@@ -1,15 +1,12 @@
-# vexiiriscv-atum-linux: stage 6 snapshot
+# vexiiriscv-atum-linux: stage 6.4 snapshot
 
 Linux-capable VexiiRiscv SoC on the Terasic Atum A3 Nano (Altera Agilex 3),
-built in stages. This commit is the state after **stage 6: Boot from the
-QSPI configuration flash through the SDM mailbox**.
+built in stages. This commit is the state after **stage 6.4: QSPI reads of
+1024 words per mailbox command**.
 
-Mailbox Client IP (intel_mailbox_client) at 0x9600_0000, the only path to
-the configuration flash behind the SDM; the boot ROM loads a framed image
-from flash offset 0x400000 (SW[0] = 1 at reset or the command f), prints a
-flash diagnostic (command q) and falls back to the UART loader on every
-error; tools/mk_flash_img.py and jic/flash targets in quartus.mk; mailbox,
-SDM and flash model in the Verilator SoC model with QSPI boot tests.
+The boot ROM reads 1024 words per QSPI_READ command (about 1.6 MB/s instead
+of 0.67 MB/s, the Linux image in 3.5 s) and falls back once to 256 words
+per command when the first large read fails; simulation tests of both paths.
 
 The complete documentation (README.md with build, flash and boot
 instructions, RESULTS.md) is in the latest commit of this repository.

@@ -36,8 +36,10 @@
 #          460800; divisor = round(CPU_HZ / 16 / UART_BAUD): 9 at
 #          133.33 MHz / 921600 bd (925926 bd, +0.47 %), 17 at 125 MHz /
 #          460800 bd (459559 bd, -0.27 %); 'make info' prints it),
-#          QSPI_CHUNK_WORDS=<n> (default 256: words per SDM QSPI_READ
-#          command of the flash boot path, 8..1024),
+#          QSPI_CHUNK_WORDS=<n> (default 1024: words per SDM QSPI_READ
+#          command of the flash boot path, 8..1024; when the first READ
+#          larger than 256 words fails, the boot path retries once with
+#          256 words per READ, see flashboot.c),
 #          BOOTROM_VERSION=<string>, BUILD_DATE=<string>
 #
 # BOOTROM_VERSION defaults to "src-" + the first 8 hex digits of a sha256
@@ -63,7 +65,7 @@ ROM_IMAGE_MAX := 28672
 
 MEMTEST_SIZE    ?= 0x100000
 # Words per SDM QSPI_READ command (8..1024; see mbox.h)
-QSPI_CHUNK_WORDS ?= 256
+QSPI_CHUNK_WORDS ?= 1024
 CPU_HZ          ?= 133333333
 UART_BAUD       ?= 921600
 SRC_HASH_FILES   = $(sort $(wildcard *.c *.h *.S *.ld) Makefile \

@@ -140,6 +140,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -522,8 +523,9 @@ static Pio g_pio;
 // public SDM mailbox documentation, the ROM must only rely on != 0):
 //   0x001 INVALID_COMMAND       unknown command code
 //   0x004 INVALID_PARAMETERS    READ: offset not 4-byte aligned, word count
-//                               0 or > +mbx_max_words (default 256, the
-//                               fabric stream endpoint limit; HAL: 1024),
+//                               0 or > +mbx_max_words (default 1024 as
+//                               in the HAL; 256 models an SDM / fabric
+//                               stream endpoint with a lower limit),
 //                               range beyond the flash; SET_CS arg != 0;
 //                               READ_DEVICE_REG byte count 0 or > 8
 //   0x006 INVALID_LENGTH        header length != words received
@@ -566,7 +568,7 @@ struct MbxFault { std::string kind; int cmd; unsigned n; uint32_t code; };
 struct Mailbox {
     // configuration
     bool present = true;
-    unsigned cmd_depth = 16, rsp_depth = 1024, max_words = 256;
+    unsigned cmd_depth = 16, rsp_depth = 1024, max_words = 1024;
     uint64_t cmd_lat = 400, word_lat = 16;
     uint32_t err_noopen = 0x3FF, err_reopen = 0x1FF;
     bool reopen_ok = false, need_cs = false;
@@ -597,6 +599,10 @@ struct Mailbox {
     uint64_t occ[5] = {0, 0, 0, 0, 0};
     std::vector<std::string> seq;         // command sequence (names), first 4096
     uint64_t n_flipped = 0;
+    // QSPI_READ per requested word count: answered OK / with an error code /
+    // hit by a drop, hang, short or cut fault
+    struct RdCnt { uint64_t ok = 0, err = 0, fault = 0; };
+    std::map<uint32_t, RdCnt> rd_hist;
 
     static int cmd_idx(uint32_t c) {
         switch (c) { case 0x32: return 0; case 0x33: return 1; case 0x34: return 2; case 0x3A: return 3; case 0x35: return 4; default: return -1; }
@@ -751,6 +757,12 @@ struct Mailbox {
         default: err = 0x001; break;
         }
         if (f && f->kind == "err") { err = f->code; data.clear(); }
+        if (c == 0x3A && args.size() == 2) {
+            RdCnt &h = rd_hist[args[1]];
+            if (err) h.err++;
+            else if (f) h.fault++;
+            else h.ok++;
+        }
         if (lg) {
             std::string a;
             for (auto x : args) { char b[16]; snprintf(b, sizeof b, " 0x%x", x); a += b; }
@@ -1430,7 +1442,7 @@ int main(int argc, char **argv)
     g_mbx.present = !parg_flag("mbx_off");
     g_mbx.cmd_depth = (unsigned)parg_u64("mbx_cmd_depth", 16);
     g_mbx.rsp_depth = (unsigned)parg_u64("mbx_rsp_depth", 1024);
-    g_mbx.max_words = (unsigned)parg_u64("mbx_max_words", 256);
+    g_mbx.max_words = (unsigned)parg_u64("mbx_max_words", 1024);
     g_mbx.cmd_lat = parg_u64("mbx_cmd_lat", 400);
     g_mbx.word_lat = parg_u64("mbx_word_lat", 16);
     g_mbx.err_noopen = (uint32_t)parg_u64("mbx_err_noopen", 0x3FF);
@@ -1723,6 +1735,14 @@ int main(int argc, char **argv)
               (unsigned long long)g_mbx.n_cmd_rsp_pending, (unsigned long long)g_mbx.n_wr_stall,
               (unsigned long long)g_mbx.cmd_max_fill, (unsigned long long)g_mbx.rsp_max_fill, g_mbx.ier, g_mbx.isr());
         TBLOG("MBX sequence:%s", sq.empty() ? " -" : sq.c_str());
+        std::string rh;
+        for (auto &e : g_mbx.rd_hist) {
+            char b[96];
+            snprintf(b, sizeof b, " %u:%llu/%llu/%llu", e.first, (unsigned long long)e.second.ok,
+                     (unsigned long long)e.second.err, (unsigned long long)e.second.fault);
+            rh += b;
+        }
+        TBLOG("MBX READ sizes (words:ok/err/fault):%s", rh.empty() ? " -" : rh.c_str());
         if (g_mbx.first_cmd_at)
             TBLOG("MBX timing: first command at cycle %llu, OPEN accepted at %llu, CLOSE at %llu",
                   (unsigned long long)g_mbx.first_cmd_at, (unsigned long long)g_mbx.open_at_cycle,
