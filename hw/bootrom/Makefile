@@ -36,6 +36,8 @@
 #          460800; divisor = round(CPU_HZ / 16 / UART_BAUD): 9 at
 #          133.33 MHz / 921600 bd (925926 bd, +0.47 %), 17 at 125 MHz /
 #          460800 bd (459559 bd, -0.27 %); 'make info' prints it),
+#          QSPI_CHUNK_WORDS=<n> (default 256: words per SDM QSPI_READ
+#          command of the flash boot path, 8..1024),
 #          BOOTROM_VERSION=<string>, BUILD_DATE=<string>
 #
 # BOOTROM_VERSION defaults to "src-" + the first 8 hex digits of a sha256
@@ -60,6 +62,8 @@ ROM_WORDS := $(shell echo $$(($(ROM_BYTES) / 4)))
 ROM_IMAGE_MAX := 28672
 
 MEMTEST_SIZE    ?= 0x100000
+# Words per SDM QSPI_READ command (8..1024; see mbox.h)
+QSPI_CHUNK_WORDS ?= 256
 CPU_HZ          ?= 133333333
 UART_BAUD       ?= 921600
 SRC_HASH_FILES   = $(sort $(wildcard *.c *.h *.S *.ld) Makefile \
@@ -73,6 +77,7 @@ CFLAGS  := $(ARCH_FLAGS) -Os -g -ffreestanding -nostdlib -fno-builtin \
            -ffunction-sections -fdata-sections -fno-common \
            -Wall -Wextra -Werror -std=gnu11 \
            -DCRC32_TABLES_IN_DDR -DMEMTEST_SIZE=$(MEMTEST_SIZE)u -DCPU_HZ=$(CPU_HZ)u -DUART_BAUD=$(UART_BAUD)u \
+           -DQSPI_CHUNK_WORDS=$(QSPI_CHUNK_WORDS)u \
            -DBOOTROM_VERSION='"$(BOOTROM_VERSION)"' \
            $(if $(BUILD_DATE),-DBUILD_DATE='"$(BUILD_DATE)"')
 ASFLAGS := $(ARCH_FLAGS) -g
@@ -81,7 +86,7 @@ LDFLAGS := $(ARCH_FLAGS) -nostdlib -nostartfiles -static -T bootrom.ld \
 # libgcc: the multilib selected for rv32ima/ilp32 by the Ubuntu toolchain
 LIBS    := -lgcc
 
-SRCS_C  := main.c uart.c crc32.c memtest.c string.c image.c
+SRCS_C  := main.c uart.c crc32.c memtest.c string.c image.c mbox.c flashboot.c
 SRCS_S  := start.S
 OBJS    := $(addprefix $(BUILD)/,$(SRCS_S:.S=.o) $(SRCS_C:.c=.o))
 

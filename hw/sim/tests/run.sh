@@ -713,6 +713,10 @@ opensbi|opensbi-reboot)
     done
     info "$TEST: variants '$VARIANTS' finished in $((SECONDS - t0)) s (parallel)"
     ;;
+mbx-model|qspi-*)
+    # E6.2: mailbox model self-test and QSPI boot tests
+    . "$SIM_DIR/tests/qspi.sh"
+    ;;
 *)
     echo "unknown test $TEST"; exit 2 ;;
 esac

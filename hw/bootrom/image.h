@@ -1,9 +1,10 @@
 /*
- * Boot image header of the UART loader (and of a future QSPI boot path).
+ * Boot image header of the UART loader and of the QSPI flash boot path.
  *
  * The header is the 24-byte frame header of the UART protocol (see
- * main.c and tools/uart_load.py). A flash image (not used in v1) would
- * store the same frames (header + payload) back to back.
+ * main.c and tools/uart_load.py). The flash image (flashboot.c,
+ * tools/mk_flash_img.py) stores the same frames (header + payload) back
+ * to back from flash offset 0x00400000.
  *
  * Segmented images: an image is a sequence of one or more frames, each
  * with its own header crc and payload crc. Every frame but the last has

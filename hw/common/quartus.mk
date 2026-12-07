@@ -65,8 +65,26 @@
 # Optional (JTAG programming):
 # CABLE - quartus_pgm cable name or index (jtagconfig), empty: default cable
 # DEVICE_INDEX - position of the FPGA in the JTAG chain (default: 1)
-# FORCE - 1: program the .sof even without a passed timing analysis of the
-#         current fit (default: 0, see 'program')
+# FORCE - 1: program the .sof (or flash the .jic) even without a passed timing
+#         analysis of the current fit (default: 0, see 'program' and 'flash')
+#
+# Optional (configuration flash, see 'jic' and 'flash'):
+# FLASH_DEVICE - flash device name as known to quartus_pfg (e.g. MT25QU128);
+#                required by 'jic'
+# FLASH_SIZE - flash size in bytes (e.g. 0x01000000); required by 'jic'
+# FLASH_MODE - configuration mode of the .pfg (default: ASX4, Active Serial x4)
+# FLASH_LOADER - device whose flash loader quartus_pgm uses (default: FPGA_DEVICE)
+# FLASH_BOOT_INFO_END - end of the reserved SDM boot area at the flash start
+#                       (default: 0x001FFFFF); the bitstream follows it
+# JIC_SOF - .sof put into the .jic (default: the .sof of this build, SOF_FILE;
+#           a released rev/*.sof with its .md5 file works as well)
+# FLASH_IMG - optional binary file stored as raw data in the .jic
+# FLASH_IMG_OFFSET - flash byte address of FLASH_IMG (default: 0x00400000,
+#                    64 KiB aligned); the bitstream must end below it
+# FLASH_IMG_BITSWAP - raw_file bitswap attribute of FLASH_IMG in the .pfg (default:
+#                     1; with it the .rpd written with bitswap holds FLASH_IMG
+#                     unchanged; that QSPI reads through the SDM return it
+#                     byte for byte is to be confirmed on the board)
 #
 # Example:
 #
@@ -177,7 +195,9 @@ QARGS = --read_settings_files=on --write_settings_files=off
 # asm: write the .sof (quartus_asm)
 # fpga: .sof with passed timing analysis, copied to rev/ with its md5 sum
 # program: load the existing .sof over JTAG (volatile, does not build it)
-# jic / flash: configuration flash image / programming (not implemented yet)
+# jic: configuration flash image (.jic) of the existing .sof (JIC_SOF) and the
+#      optional raw image FLASH_IMG, with an address check (does not build)
+# flash: program the existing .jic into the configuration flash over JTAG
 # quartus: open the project in the Quartus GUI
 # tmpclean: remove the Quartus database and reports, keep the .sof
 # clean: remove the project directory contents including the .sof
@@ -204,6 +224,7 @@ quartus: | $(PROJECT_STAMP)
 	cd $(PROJ_DIR) && quartus $(FPGA_TOP).qpf
 
 tmpclean:
+	rm -rf $(JIC_DIR)
 	cd $(PROJ_DIR) 2>/dev/null && rm -rf qdb tmp-clearbox dni .qsys_edit db incremental_db \
 		$(FPGA_TOP).qpf $(FPGA_TOP).qsf $(FPGA_TOP).qws create_project.tcl sta_check.tcl \
 		*.stamp *.log ip $(QSYS_NAME) $(if $(QSYS_NAME),$(QSYS_NAME).qsys) || true
@@ -363,6 +384,139 @@ program:
 	fi
 	quartus_pgm -m jtag $(if $(strip $(CABLE)),-c '$(CABLE)') -o 'p;$(SOF_FILE)@$(DEVICE_INDEX)'
 
-# configuration flash (QSPI, Active Serial x4): placeholders
-jic flash:
-	@echo "ERROR: '$@' is not implemented yet"; exit 1
+# Configuration flash (QSPI on the SDM, Active Serial x4)
+#
+# jic: writes the .pfg of quartus_pfg into JIC_DIR and converts it:
+# - partition BOOT_INFO (reserved, 0 .. FLASH_BOOT_INFO_END): SDM firmware
+#   and boot data written by quartus_pfg
+# - partition P1 (placed by quartus_pfg after BOOT_INFO): JIC_SOF
+# - partition USER at FLASH_IMG_OFFSET: FLASH_IMG as raw data (only with
+#   FLASH_IMG)
+# The .map file is printed and checked: the bitstream (P1) must end below
+# FLASH_IMG_OFFSET and every partition must end inside the flash
+# (FLASH_SIZE); on any error the .jic is removed. Like 'program' it never
+# starts the build chain: run 'make fpga' first.
+# The .sof used (path and md5) is recorded in JIC_SRC for 'flash'.
+FLASH_DEVICE ?=
+FLASH_SIZE ?=
+FLASH_MODE ?= ASX4
+FLASH_LOADER ?= $(FPGA_DEVICE)
+FLASH_BOOT_INFO_END ?= 0x001FFFFF
+FLASH_IMG ?=
+FLASH_IMG_OFFSET ?= 0x00400000
+FLASH_IMG_BITSWAP ?= 1
+JIC_SOF ?= $(SOF_FILE)
+
+JIC_DIR = $(PROJ_DIR)/jic
+JIC_FILE = $(JIC_DIR)/$(FPGA_TOP).jic
+JIC_PFG = $(JIC_DIR)/$(FPGA_TOP).pfg
+JIC_MAP = $(JIC_DIR)/$(FPGA_TOP)_jic.map
+JIC_SRC = $(JIC_DIR)/$(FPGA_TOP).jic.src
+
+JIC_SOF_ABS = $(abspath $(JIC_SOF))
+FLASH_IMG_ABS = $(if $(strip $(FLASH_IMG)),$(abspath $(FLASH_IMG)))
+
+jic:
+	@set -e; \
+	err() { echo "ERROR: $$*"; rm -f $(JIC_FILE); exit 1; }; \
+	test -f '$(JIC_SOF_ABS)' || err "$(JIC_SOF) not found, build it with 'make fpga'"; \
+	test -n '$(strip $(FLASH_DEVICE))' || err "FLASH_DEVICE is not set"; \
+	test -n '$(strip $(FLASH_SIZE))' || err "FLASH_SIZE is not set"; \
+	size=$$(( $(FLASH_SIZE) )); boot_end=$$(( $(FLASH_BOOT_INFO_END) )); off=$$(( $(FLASH_IMG_OFFSET) )); \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+		test -f '$(FLASH_IMG_ABS)' || err "FLASH_IMG $(FLASH_IMG) not found"; \
+		img_size=$$(stat -L -c %s '$(FLASH_IMG_ABS)'); \
+		[ $$img_size -gt 0 ] || err "FLASH_IMG $(FLASH_IMG) is empty"; \
+		[ $$(( off % 0x10000 )) -eq 0 ] || err "FLASH_IMG_OFFSET $(FLASH_IMG_OFFSET) is not 64 KiB aligned"; \
+		[ $$off -gt $$boot_end ] || err "FLASH_IMG_OFFSET $(FLASH_IMG_OFFSET) lies in BOOT_INFO (0 .. $(FLASH_BOOT_INFO_END))"; \
+		[ $$(( off + img_size )) -le $$size ] || \
+			err "FLASH_IMG $(FLASH_IMG) ($$img_size bytes) at $(FLASH_IMG_OFFSET) ends at $$(printf '0x%08X' $$(( off + img_size - 1 ))), beyond the flash (FLASH_SIZE $(FLASH_SIZE))"; \
+	fi; \
+	rm -rf $(JIC_DIR); mkdir -p $(JIC_DIR); \
+	{ \
+	echo '<pfg version="1">'; \
+	echo '  <settings custom_db_dir="./" mode="$(FLASH_MODE)"/>'; \
+	echo '  <output_files>'; \
+	echo '    <output_file name="$(FPGA_TOP)" directory="./" type="JIC">'; \
+	echo '      <file_options/>'; \
+	echo '      <secondary_file type="MAP" name="$(FPGA_TOP)_jic"><file_options/></secondary_file>'; \
+	echo '      <flash_device_id>Flash_Device_1</flash_device_id>'; \
+	echo '    </output_file>'; \
+	echo '  </output_files>'; \
+	echo '  <bitstreams>'; \
+	echo '    <bitstream id="Bitstream_1"><path>$(JIC_SOF_ABS)</path></bitstream>'; \
+	echo '  </bitstreams>'; \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+	echo '  <raw_files>'; \
+	echo '    <raw_file bitswap="$(FLASH_IMG_BITSWAP)" type="RBF" id="Raw_File_1">$(FLASH_IMG_ABS)</raw_file>'; \
+	echo '  </raw_files>'; \
+	fi; \
+	echo '  <flash_devices>'; \
+	echo '    <flash_device type="$(FLASH_DEVICE)" id="Flash_Device_1">'; \
+	echo "      <partition reserved=\"1\" fixed_s_addr=\"1\" s_addr=\"0x00000000\" e_addr=\"$$(printf '0x%08X' $$boot_end)\" fixed_e_addr=\"1\" id=\"BOOT_INFO\" size=\"0\"/>"; \
+	echo '      <partition reserved="0" fixed_s_addr="0" s_addr="auto" e_addr="auto" fixed_e_addr="0" id="P1" size="0"/>'; \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+	echo "      <partition reserved=\"0\" fixed_s_addr=\"1\" s_addr=\"$$(printf '0x%08X' $$off)\" e_addr=\"auto\" fixed_e_addr=\"0\" id=\"USER\" size=\"0\"/>"; \
+	fi; \
+	echo '    </flash_device>'; \
+	echo '    <flash_loader>$(FLASH_LOADER)</flash_loader>'; \
+	echo '  </flash_devices>'; \
+	echo '  <assignments>'; \
+	echo '    <assignment page="0" partition_id="P1"><bitstream_id>Bitstream_1</bitstream_id></assignment>'; \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+	echo '    <assignment page="0" partition_id="USER"><raw_file_id>Raw_File_1</raw_file_id></assignment>'; \
+	fi; \
+	echo '  </assignments>'; \
+	echo '</pfg>'; \
+	} > $(JIC_PFG); \
+	( cd $(JIC_DIR) && quartus_pfg -c $(notdir $(JIC_PFG)) ) || err "quartus_pfg failed"; \
+	test -f $(JIC_FILE) || err "$(JIC_FILE) not written"; \
+	test -f $(JIC_MAP) || err "$(JIC_MAP) not written"; \
+	cat $(JIC_MAP); \
+	p1=$$(awk '$$1 == "P1" { print $$2, $$3 }' $(JIC_MAP)); \
+	[ -n "$$p1" ] || err "no P1 (bitstream) partition in $(JIC_MAP)"; \
+	set -- $$p1; p1_end=$$(( $$2 )); \
+	[ $$p1_end -lt $$size ] || err "bitstream ends at $$2, beyond the flash (FLASH_SIZE $(FLASH_SIZE))"; \
+	echo "jic: bitstream $$1 .. $$2"; \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+		[ $$p1_end -lt $$off ] || err "bitstream ends at $$2, not below FLASH_IMG_OFFSET $(FLASH_IMG_OFFSET)"; \
+		user=$$(awk '$$1 == "USER" { e = $$3; if ($$4 ~ /^\(/) { e = $$4; gsub(/[()]/, "", e) } print $$2, $$3, e }' $(JIC_MAP)); \
+		[ -n "$$user" ] || err "no USER (FLASH_IMG) partition in $(JIC_MAP)"; \
+		set -- $$user; \
+		[ $$(( $$1 )) -eq $$off ] || err "FLASH_IMG placed at $$1, not at FLASH_IMG_OFFSET $(FLASH_IMG_OFFSET)"; \
+		[ $$(( $$2 )) -lt $$size ] || err "FLASH_IMG ends at $$2, beyond the flash (FLASH_SIZE $(FLASH_SIZE))"; \
+		[ $$(( $$3 - $$1 + 1 )) -eq $$img_size ] || err "FLASH_IMG data $$1 .. $$3 does not match its size $$img_size"; \
+		echo "jic: FLASH_IMG $$1 .. $$3 ($$img_size bytes, bitswap $(FLASH_IMG_BITSWAP)), free after the bitstream $$(( off - p1_end - 1 )) bytes"; \
+	fi; \
+	echo "$(JIC_SOF_ABS) $$(md5sum < '$(JIC_SOF_ABS)' | cut -d' ' -f1)" > $(JIC_SRC); \
+	if [ -n '$(FLASH_IMG_ABS)' ]; then \
+		echo "$(FLASH_IMG_ABS) $$(md5sum < '$(FLASH_IMG_ABS)' | cut -d' ' -f1) $(FLASH_IMG_OFFSET) bitswap=$(FLASH_IMG_BITSWAP)" >> $(JIC_SRC); \
+	fi; \
+	echo "Output: $(JIC_FILE)"
+
+# JTAG programming of the configuration flash (non-volatile; quartus_pgm loads
+# the flash loader into the FPGA, the design runs again after a power cycle or
+# nCONFIG)
+# - no prerequisites: it programs the .jic that exists now ('make jic' first)
+# - the .sof inside the .jic (JIC_SRC) must be unchanged since 'make jic' and
+#   must have passed timing analysis: the .sof of this build is checked as in
+#   'program', any other .sof needs its released .md5 file (rev/) with the
+#   same sum; otherwise 'flash' refuses, unless FORCE=1 is given explicitly
+flash:
+	@test -f $(JIC_FILE) && test -f $(JIC_SRC) || { echo "ERROR: $(JIC_FILE) not found, build it with 'make jic'"; exit 1; }
+	@set -e; read -r sof sum < $(JIC_SRC); \
+	if [ "$(FORCE)" != "1" ]; then \
+		test -f "$$sof" || { echo "ERROR: $$sof (the .sof of $(JIC_FILE)) not found; run 'make jic' or use FORCE=1"; exit 1; }; \
+		[ "$$(md5sum < "$$sof" | cut -d' ' -f1)" = "$$sum" ] || { echo "ERROR: $$sof changed after 'make jic'; run 'make jic' again or use FORCE=1"; exit 1; }; \
+		if [ "$$sof" = "$(abspath $(SOF_FILE))" ]; then \
+			if [ ! -f $(STA_STAMP) ] || [ ! -f $(FIT_STAMP) ] || [ $(STA_STAMP) -ot $(FIT_STAMP) ] || [ $(SOF_FILE) -ot $(FIT_STAMP) ]; then \
+				echo "ERROR: $(SOF_FILE) has no passed timing analysis of its fit ($(STA_STAMP)); run 'make fpga' or use FORCE=1"; exit 1; \
+			fi; \
+		else \
+			test -f "$$sof.md5" && [ "$$(cut -d' ' -f1 "$$sof.md5")" = "$$sum" ] || { echo "ERROR: $$sof is not a released .sof (no matching $$sof.md5); use FORCE=1"; exit 1; }; \
+		fi; \
+	else \
+		echo "WARNING: FORCE=1, flashing $(JIC_FILE) without checking its .sof"; \
+	fi; \
+	cat $(JIC_SRC)
+	quartus_pgm -m jtag $(if $(strip $(CABLE)),-c '$(CABLE)') -o 'pvi;$(JIC_FILE)@$(DEVICE_INDEX)'

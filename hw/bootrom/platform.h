@@ -36,6 +36,7 @@
 #define UART_BASE           0x92000000u     /* altera_16550_uart */
 #define PIO_IN_BASE         0x94000000u     /* altera_avalon_pio, input  */
 #define PIO_OUT_BASE        0x94010000u     /* altera_avalon_pio, output */
+#define MBOX_CLIENT_BASE    0x96000000u     /* intel_mailbox_client (SDM) */
 
 /* Inside the VexiiRiscv IP (not used by the ROM, listed for reference) */
 #define CLINT_BASE          0xF0010000u
@@ -107,9 +108,14 @@ _Static_assert((unsigned long long)UART_BAUD * 16u * UART_DIVISOR * 50u
 #define LED_MASK            (LED_RX | LED_ACT | LED_ERR)
 #define PIO_OUT_SOFT_RESET  (1u << 3)   /* SoC soft reset (syscon-reboot) */
 
-/* sw[0]: reserved for the boot source selection (1 = QSPI flash, not
- * implemented in v1: the ROM always waits for an image on the UART) */
+/* sw[0] = 1: boot from the QSPI configuration flash (through the SDM
+ * mailbox, flashboot.c); on any error, or with sw[0] = 0, the ROM waits
+ * for an image on the UART */
 #define SW_BOOT_QSPI        PIO_IN_SW0
+
+/* start.S: guarded 32-bit load. Returns 0 and stores the word in *val,
+ * or -1 when the load raised an access fault (AXI SLVERR/DECERR) */
+int probe_read32(uint32_t addr, uint32_t *val);
 
 /* ------------------------------------------------------------------ */
 /* CSR access                                                          */

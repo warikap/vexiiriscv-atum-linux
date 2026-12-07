@@ -3,7 +3,7 @@
 # VexiiRiscv SoC on the Terasic Atum A3 Nano (Agilex 3, Quartus Pro)
 #
 # Main targets (see ../common/quartus.mk): project, qsys, syn, fit, sta,
-# asm, fpga, program, quartus, tmpclean, clean, distclean.
+# asm, fpga, program, jic, flash, quartus, tmpclean, clean, distclean.
 #
 # Local targets:
 #   synth-check  check the synthesis report: no Ram_1w_1ra memory of the
@@ -28,6 +28,14 @@
 #                  the project directory as bootrom.hex; the default
 #                  ../bootrom/bootrom.hex is built for 133.33 MHz
 #
+# Configuration flash (MT25QU128, 16 MiB, on the SDM QSPI; see 'jic' and
+# 'flash' in ../common/quartus.mk): bitstream after the SDM boot area,
+# Linux image (FLASH_IMG, read by the boot ROM through the SDM mailbox)
+# at FLASH_IMG_OFFSET (default 0x00400000):
+#   make jic FLASH_IMG=<image.bin>   # .jic of the current .sof + image
+#   make jic JIC_SOF=rev/atum_vexii_rev<N>.sof FLASH_IMG=<image.bin>
+#   make flash                       # program the .jic over JTAG
+#
 # 125 MHz fallback build (stage 5b: the default is 133.33 MHz since
 # rev103; own project directory, the boot ROM image for that clock from
 # 'make -C ../bootrom -f variants.mk hex125'):
@@ -46,6 +54,11 @@
 FPGA_FAMILY = "Agilex 3"
 FPGA_DEVICE = A3CZ135BB18AE7S
 FPGA_TOP = atum_vexii
+
+# configuration flash: Micron MT25QU128 (128 Mbit, 1.8 V) on the SDM
+# QSPI, Active Serial x4 (see src/constr/settings.tcl)
+FLASH_DEVICE = MT25QU128
+FLASH_SIZE = 0x01000000
 
 # project directory (see ../common/quartus.mk); every per-build file below
 # lives in it, so builds with other settings can run side by side, e.g.

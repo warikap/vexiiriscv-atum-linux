@@ -4,9 +4,12 @@
  * Prints a banner, runs a quick SDRAM test and waits for an image on the
  * UART (see the protocol description below and tools/uart_load.py).
  *
- * sw[0] is reserved for booting from the QSPI flash; v1 has no QSPI path,
- * so the ROM always waits for an image on the UART (sw[0] = 1 only adds a
- * note to the console).
+ * With sw[0] = 1 the ROM first boots from the QSPI configuration flash:
+ * the same frames (header + payload) are read from flash offset
+ * 0x00400000 through the SDM mailbox (flashboot.c, mbox.c; image built by
+ * tools/mk_flash_img.py); on any error it reports the reason and falls
+ * back to the UART loader. 'f' starts the same flash boot from the menu,
+ * 'q' runs a flash access diagnostic.
  *
  * An image is a sequence of one or more frames (image.h): every frame but
  * the last has entry = 0xFFFFFFFF (IMAGE_ENTRY_CONTINUE: load, do not
@@ -69,6 +72,10 @@
  *        receives after the header is the protocol reply
  *   'm'  full SDRAM test (everything below the CRC tables, a few s)
  *   'r'  SoC soft reset (PIO_OUT bit 3)
+ *   'f'  boot from the QSPI flash now (as with sw[0] = 1 at reset)
+ *   'q'  QSPI flash diagnostic: mailbox status, OPEN/SET_CS, flash ID,
+ *        hexdump of the first 64 B at 0x00400000 (boot image) and at
+ *        0x00200000 (bitstream), 256 KB read throughput, CLOSE
  *   'h'  print help
  * Every other byte is ignored. None of the command bytes occurs in the
  * magic. An RX overrun/framing error seen while a magic prefix is being
@@ -81,6 +88,7 @@
 #include "crc32.h"
 #include "memtest.h"
 #include "image.h"
+#include "flashboot.h"
 
 #ifndef BOOTROM_VERSION
 #define BOOTROM_VERSION "dev"
@@ -172,6 +180,8 @@ static void print_help(void)
               "  h  this help\n"
               "  m  full DDR test (64 MB minus the last 4 KB)\n"
               "  r  reset the SoC\n"
+              "  f  boot from the QSPI flash (image at 0x00400000)\n"
+              "  q  QSPI flash diagnostic (ID, hexdump, read speed)\n"
               "  ?  print the prompt (host sync)\n"
               "  send an image with tools/uart_load.py\n");
 }
@@ -242,6 +252,33 @@ static void __attribute__((noreturn)) boot_image(uint32_t entry)
     register uint32_t a1 __asm__("a1") = 0;
     __asm__ volatile ("jr %2" :: "r"(a0), "r"(a1), "r"(entry) : "memory");
     __builtin_unreachable();
+}
+
+/* ------------------------------------------------------------------ */
+/* Boot from the QSPI configuration flash (sw[0] = 1 or menu 'f')      */
+/* ------------------------------------------------------------------ */
+void flash_progress(void)
+{
+    uart_putc('.');
+    led_toggle(LED_ACT);
+}
+
+/* Returns only on failure, the UART loader then takes over */
+static void boot_from_flash(void)
+{
+    uint32_t entry;
+
+    led_set(LED_RX);
+    led_clr(LED_ERR);
+    const char *bad = flash_boot_load(&entry);
+    led_clr(LED_RX | LED_ACT);
+    if (!bad)
+        boot_image(entry);
+
+    led_set(LED_ERR);
+    uart_puts("QSPI boot failed: ");
+    uart_puts(bad);
+    uart_puts(", falling back to UART\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -370,9 +407,11 @@ int main(void)
     if (memtest_run(DDR_BASE, MEMTEST_SIZE) != 0)
         led_set(LED_ERR);
 
-    /* Boot source: sw[0] on PIO_IN is reserved for QSPI (not in v1) */
-    if (PIO_IN_DATA & SW_BOOT_QSPI)
-        uart_puts("sw[0]=1: QSPI boot not available in v1, using UART\n");
+    /* Boot source: sw[0] = 1 -> QSPI flash first, UART on failure */
+    if (PIO_IN_DATA & SW_BOOT_QSPI) {
+        uart_puts("sw[0]=1: boot from QSPI flash\n");
+        boot_from_flash();
+    }
 
     print_prompt();
 
@@ -405,6 +444,14 @@ int main(void)
             soc_reset();
         case 'h':
             print_help();
+            break;
+        case 'f':
+            boot_from_flash();
+            print_prompt();
+            break;
+        case 'q':
+            flash_diag();
+            print_prompt();
             break;
         case '?':
             print_prompt();

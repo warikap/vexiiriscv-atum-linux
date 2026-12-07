@@ -34,6 +34,14 @@
 #   hello          hw/bootrom/examples/hello built into build/hello
 #   soc-progs      bare-metal test programs tests/{timer,plic,mtopi}
 #   test           every test of TESTS (rc 0 = PASS), logs build/logs/
+#   test-qspi      E6.2 QSPI boot tests QSPI_TESTS (tests/qspi.sh): qspi-boot
+#                  qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0
+#                  qspi-nodev qspi-preopen qspi-opensbi; mailbox / SDM /
+#                  flash model in tb/tb_soc.cpp (+flash=, +sw=, +mbx_*)
+#   mbx-progs      mailbox model self-test programs (tests/mbx, test-mbx-model,
+#                  part of TESTS)
+#   run-rom        interactive run: SW=<n> FLASH=<image> FLASH_OFF=<offset>
+#                  RUN_ARGS=<plusargs> MAX_CYCLES=<n>
 #   test-<name>    one test (tests/run.sh <name>): rom-banner rom-hello
 #                  rom-neg rom-load rom-reset axi-w-before-aw timer plic
 #                  mtopi opensbi opensbi-reboot (E4-VS),
@@ -179,9 +187,11 @@ OSBI_FW     ?= $(REPO)/sw/opensbi/build/platform/generic/firmware/fw_payload.bin
 OSBI_VARIANTS ?=
 OSBI_MAX_CYCLES ?=
 OSBI_TX_CYCLES ?=
-TESTS       ?= rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw timer plic mtopi opensbi opensbi-reboot
+TESTS       ?= rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw timer plic mtopi opensbi opensbi-reboot \
+               mbx-model
+QSPI_TESTS  ?= qspi-boot qspi-empty qspi-err-open qspi-timeout qspi-badcrc qspi-sw0 qspi-nodev qspi-preopen qspi-opensbi
 TEST_NAMES  := $(sort $(TESTS) rom-banner rom-hello rom-neg rom-load rom-reset axi-w-before-aw \
-               timer plic mtopi opensbi opensbi-reboot rom-variants)
+               timer plic mtopi opensbi opensbi-reboot rom-variants mbx-model $(QSPI_TESTS))
 
 SOC_VFLAGS  := --cc --exe --build -j 0 -O3 --x-assign fast --x-initial fast \
                --trace-fst --top-module vexii_axi -Wno-fatal -Wno-lint -Wno-style \
@@ -226,6 +236,16 @@ $(foreach p,$(SOC_PROGS),$(eval $(call SOC_PROG_RULE,$(p))))
 
 soc-progs: $(foreach p,$(SOC_PROGS),$(BUILD)/prog/$(p).bin)
 
+# E6.2: self-test of the mailbox / SDM / QSPI flash model (tests/mbx), one
+# build per QSPI_READ limit (MAX_WORDS = +mbx_max_words of the run)
+MBX_CFLAGS  := $(MARCH) -O2 -ffreestanding -nostdlib -nostartfiles -static -T tests/mbx/mbx.ld \
+               -Wl,--no-warn-rwx-segments -Wall -Wextra
+$(BUILD)/prog/mbx-%.bin: tests/mbx/mbx.c tests/mbx/start.S tests/mbx/mbx.ld
+	@mkdir -p $(BUILD)/prog
+	$(CROSS)gcc $(MBX_CFLAGS) -DMAX_WORDS=$*u tests/mbx/start.S tests/mbx/mbx.c -o $(BUILD)/prog/mbx-$*.elf
+	$(CROSS)objcopy -O binary $(BUILD)/prog/mbx-$*.elf $@
+mbx-progs: $(BUILD)/prog/mbx-256.bin $(BUILD)/prog/mbx-1024.bin
+
 opensbi-stub: $(BUILD)/prog/opensbi_stub.bin $(BUILD)/prog/opensbi_stub_led.bin
 
 $(BUILD)/prog/opensbi_stub.bin: tests/opensbi/stub.S tests/soc.ld
@@ -263,6 +283,24 @@ test: model-soc
 		$(MAKE) --no-print-directory test-$$t JITTER=$(JITTER) TRACE=$(TRACE) || { rc=1; echo "*** test-$$t: FAIL"; }; \
 	done; \
 	if [ $$rc -eq 0 ]; then echo "test (JITTER=$(JITTER)): PASS"; else echo "test (JITTER=$(JITTER)): FAIL"; exit 1; fi
+
+# E6.2: QSPI boot tests of the boot ROM (QSPI_TESTS, tests/qspi.sh)
+.PHONY: test-qspi run-rom
+test-qspi: model-soc
+	@rc=0; for t in $(QSPI_TESTS); do \
+		$(MAKE) --no-print-directory test-$$t || { rc=1; echo "*** test-$$t: FAIL"; }; \
+	done; \
+	if [ $$rc -eq 0 ]; then echo "test-qspi: PASS"; else echo "test-qspi: FAIL"; exit 1; fi
+
+# Interactive run of a ROM image on the SoC model: SW=<SW[1:0]>,
+# FLASH=<file> loaded at FLASH_OFF (default 0x400000), RUN_ARGS=<plusargs>
+SW          ?= 0
+FLASH       ?=
+FLASH_OFF   ?= 0x400000
+RUN_ARGS    ?=
+run-rom: model-soc
+	$(SOC_MODEL) +rom=$(ROM_IMG) +sw=$(SW) $(if $(FLASH),+flash=$(FLASH)@$(FLASH_OFF)) \
+		+max_cycles=$(or $(MAX_CYCLES),100000000) +expect=__never__ $(RUN_ARGS)
 
 $(addprefix test-,$(TEST_NAMES)): test-%: FORCE
 	BUILD="$(BUILD)" MAKE="$(MAKE)" CROSS="$(CROSS)" JITTER=$(JITTER) TRACE=$(TRACE) ROM_IMG="$(ROM_IMG)" \

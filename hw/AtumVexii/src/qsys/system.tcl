@@ -38,6 +38,10 @@
 #                                    {KEY[1], SW[1:0]}
 #   pio_out   altera_avalon_pio      @ 0x9401_0000, 4 outputs
 #                                    {soft reset, LED[3:1]}
+#   mbox      intel_mailbox_client   @ 0x9600_0000 (64 B window, 64 KiB
+#                                    reserved in the map), SDM mailbox
+#                                    (configuration QSPI flash access),
+#                                    PD IRQ 2 = PLIC source 3
 #   sdram     altera_avalon_new_sdram_controller, 64 MiB @ 0x8000_0000
 #                                    (mBus AXI4 -> Avalon)
 #   dram_clk_out altera_gpio         1-bit DDIO output for DRAM_CLK
@@ -191,6 +195,88 @@ add_connection cpu.m_axi_periph pio_out.s1
 set_connection_parameter_value cpu.m_axi_periph/pio_out.s1 baseAddress 0x94010000
 add_interface pio_out conduit end
 set_interface_property pio_out EXPORT_OF pio_out.external_connection
+
+#------------------------------------------------------------------
+# SDM mailbox client: access to the configuration QSPI flash (MT25QU128,
+# 16 MiB) through the Secure Device Manager. The only path to that flash
+# on Agilex 3: no XIP, data is read with mailbox commands.
+#
+# Quartus inserts the SDM auto fabric for it (internal oscillator clock
+# altera_int_osc_clk, 250 MHz, and Altera clock domain crossing to
+# the system clock); the CSR side below runs on the system clock.
+#
+# CSR map (byte offsets from 0x9600_0000, 32-bit accesses only; HAL:
+# $QUARTUS_ROOTDIR/../ip/altera/pgm/intel_mailbox_client/HAL/inc/
+# intel_mailbox_client_regs.h, intel_mailbox_client.h,
+# intel_mailbox_client_flash.h, HAL/src/intel_mailbox_client{,_flash}.c):
+#   0x00 CMD        W  command word, not the last one (the first word
+#                      after reset / after an EOP write is the header)
+#   0x04 EOP        W  last word of a command (a command without
+#                      arguments is a single header written here)
+#                      CMD/EOP writes stall (waitrequest) while the
+#                      command FIFO is full
+#   0x08 CMD_SPACE  R  free words in the command FIFO (CMD_FIFO_DEPTH)
+#   0x0C, 0x10         urgent FIFO, not present (HAS_URGENT 0)
+#   0x14 RSP_DATA   R  pops one response word
+#   0x18 RSP_INFO   R  [0] SOP and [1] EOP of the word at the FIFO head,
+#                      [31:2] response FIFO fill level in words
+#   0x1C IER        RW interrupt enable, bits as ISR
+#   0x20 ISR        R  [0] response data valid, [1] command FIFO not
+#                      full, [2] stream active, [3] command invalid,
+#                      [4] EOP timeout, [5] backpressure timeout,
+#                      [8] write to full command FIFO, [9] read of
+#                      empty response FIFO; [0], [1] follow the
+#                      FIFO state, [4], [5], [8], [9] stay set until
+#                      the system reset
+#   0x24 TIMER1     RW EOP timeout: [31] enable, [30:0] period (cycles)
+#   0x28 TIMER2     RW backpressure timeout: [31] enable, [30:0] period
+#
+# Command header (written first) and response header (read first):
+#   [31:28] client id (0)
+#   [27:24] transaction id (the HAL uses 9 for flash commands; echoed
+#           in the response header)
+#   [22:12] length: command = number of argument words that follow,
+#           response = number of data words that follow
+#   [11]    indirect flag (0)
+#   [10:0]  command code / response error code (0 = OK)
+#
+# QSPI commands used by the boot ROM (code, arguments -> response):
+#   0x32 QSPI_OPEN    none                       -> none
+#   0x34 QSPI_SET_CS  1 word: 0 (nCSO[0])        -> none
+#   0x3A QSPI_READ    2 words: byte address (4-byte aligned),
+#                     word count (at most 1024 = 4 KiB per command)
+#                                                -> word count words
+#   0x33 QSPI_CLOSE   none                       -> none
+# Sequence: OPEN, SET_CS(0), READ..., CLOSE (the SDM keeps the flash
+# for this client between OPEN and CLOSE).
+# Polling: after the last command word wait for RSP_INFO[0] (SOP), read
+# the header from RSP_DATA, then drain 'length' words while
+# RSP_INFO[31:2] > 0. The HAL gives up after 5 s.
+#
+# RSP_FIFO_DEPTH 1024: the data of one maximal QSPI_READ (1024 words)
+# fits once the header has been read, so the SDM side is not throttled
+# by the CPU (no backpressure while the boot ROM stores the previous
+# words to SDRAM) and one RSP_INFO read can be followed by many data
+# reads; it costs 2 M20K instead of 1 (memory blocks are used for every
+# depth). The command FIFO keeps its default depth (16 words, commands
+# are at most 3 words).
+#
+# Interrupt (level, ISR & IER): PD IRQ 2 = PLIC source 3. IER is 0
+# after reset, so the line stays low unless software enables it; the
+# boot ROM polls, the interrupt is there for a Linux driver.
+#------------------------------------------------------------------
+add_instance mbox intel_mailbox_client
+set_instance_parameter_value mbox CMD_FIFO_DEPTH 16
+set_instance_parameter_value mbox RSP_FIFO_DEPTH 1024
+set_instance_parameter_value mbox HAS_URGENT 0
+set_instance_parameter_value mbox HAS_STREAM 0
+set_instance_parameter_value mbox HAS_OFFLOAD 0
+add_connection clk.out_clk mbox.in_clk
+add_connection rst.out_reset mbox.in_reset
+add_connection cpu.m_axi_periph mbox.avmm
+set_connection_parameter_value cpu.m_axi_periph/mbox.avmm baseAddress 0x96000000
+add_connection cpu.irq mbox.irq
+set_connection_parameter_value cpu.irq/mbox.irq irqNumber 2
 
 #------------------------------------------------------------------
 # mBus (m_axi_mem): SDR SDRAM controller

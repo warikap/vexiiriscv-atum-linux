@@ -29,6 +29,8 @@
 //     0x9401_0000  altera_avalon_pio output (4 bits: [2:0] LED[3:1],
 //                  [3] soft reset request), span 16 B, data at +0, reads
 //                  return the output register (output-only PIO read mux)
+//     0x9600_0000  intel_mailbox_client CSR (64 B) + SDM / QSPI flash model
+//                  (E6.2, see the Mailbox section)
 //     0x9F00_0000  testbench control (simulation only, not in the SoC)
 //     everything else: DECERR (Platform Designer interconnect without a
 //     default slave), RDATA 0xDEC0DE1C
@@ -89,6 +91,8 @@
 //   +rom_guard=<a>       pBus writes below <a> (ROM .text/.rodata/.data) are
 //                        a FAIL (the boot ROM may only write .bss and stack)
 //   +pio_in=<n>          PIO input value {KEY[1], SW[1:0]} (default 0x4)
+//   +sw=<n>              SW[1:0] of the PIO input (overrides those bits of +pio_in)
+//   +flash=<file>[@off] +mbx_*  QSPI flash / mailbox model, see the Mailbox section
 //   +expect=<text>       repeatable, ordered; PASS when all were seen
 //   +expect_n=<text>:<n> PASS also needs <text> seen exactly n times
 //   +fail_on=<text>      repeatable; FAIL as soon as the text is seen
@@ -465,6 +469,348 @@ struct Pio {
 static Pio g_pio;
 
 // ---------------------------------------------------------------------------
+// intel_mailbox_client (step E6.2) at 0x9600_0000 and an SDM model with the
+// configuration QSPI flash behind it.
+//
+// Client side: register behaviour of the IP core
+// ($QUARTUS_ROOTDIR/../ip/altera/pgm/altera_s10_mailbox_client/
+// altera_s10_mailbox_client_core.sv, Quartus 26.3), CSR word address [3:0]:
+//   0x00 CMD   W  command word; the first word after reset / after an EOP
+//                 write is the start of a packet (SOP)
+//   0x04 EOP   W  last word of a packet
+//                 CMD/EOP writes wait (Avalon waitrequest, here: the AXI B
+//                 response is held back) while the command FIFO is full
+//   0x08 R  free entries of the command FIFO (CMD_FIFO_DEPTH - fill level)
+//   0x0C/0x10  urgent FIFO, not present (HAS_URGENT 0): read 0
+//   0x14 R  RSP_DATA: pops the head of the response FIFO. Reading an empty
+//           FIFO sets the sticky ISR bit 9 (and is counted as a violation)
+//   0x18 R  {fill level[29:0], EOP of the head word, SOP of the head word}
+//   0x1C RW IER bits 0,1,3..9   0x20 R ISR (see below)
+//   0x24/0x28 RW TIMER1/TIMER2 {enable, period[30:0]} (reset 0x07FFFFFF;
+//           written 0 -> 0x07FFFFFF). Stored and read back; the timeouts
+//           themselves are not modelled (TB log when software enables one)
+//   0x2C..0x3C read 0
+// ISR: [0] response FIFO not empty, [1] command FIFO not full, [3] command
+// invalid (0), [4] EOP timeout (0), [5] backpressure timeout (0), [8] write
+// to a full command FIFO (cannot happen: writes wait), [9] read of the
+// empty response FIFO (sticky until reset). irq = |(ISR & IER) (level).
+// Depths: system.tcl CMD_FIFO_DEPTH 16, RSP_FIFO_DEPTH 1024 (+mbx_cmd_depth,
+// +mbx_rsp_depth).
+//
+// SDM side: takes command words from the command FIFO one per cycle while
+// it is idle, executes a packet at its EOP and streams the response
+// (header, then the data words) into the response FIFO; a full response
+// FIFO stalls it (backpressure). Timing: the header +mbx_cmd_lat cycles
+// after the EOP (default 400), then one data word every +mbx_word_lat
+// cycles (default 16, i.e. about 31 MB/s at 125 MHz; the board is expected
+// at 2..10 MB/s = +mbx_word_lat=50..250). The next command is taken only
+// after the last response word is in the FIFO.
+// Packet: header id[27:24] | len[22:12] | indirect[11] | cmd[10:0]
+// (client [31:28]); response header = command header bits [31:24] |
+// rsp len << 12 | error code. Commands (Intel HAL
+// intel_mailbox_client_flash.{h,c}):
+//   0x32 QSPI_OPEN     len 0          -> 0 words
+//   0x33 QSPI_CLOSE    len 0          -> 0 words
+//   0x34 QSPI_SET_CS   len 1 (arg 0)  -> 0 words
+//   0x35 QSPI_READ_DEVICE_REG  len 2 (flash opcode, byte count 1..8)
+//                                     -> ceil(count / 4) words; opcode
+//                                     0x9F / 0xAF: MT25QU128 ID 20 BB 18
+//   0x3A QSPI_READ     len 2 (byte offset, word count) -> count words,
+//                      flash byte 4k+i in bits [8i+7:8i] of word k
+//   anything else      INVALID_COMMAND
+// Error codes (not in the Quartus installation; values assumed from the
+// public SDM mailbox documentation, the ROM must only rely on != 0):
+//   0x001 INVALID_COMMAND       unknown command code
+//   0x004 INVALID_PARAMETERS    READ: offset not 4-byte aligned, word count
+//                               0 or > +mbx_max_words (default 256, the
+//                               fabric stream endpoint limit; HAL: 1024),
+//                               range beyond the flash; SET_CS arg != 0;
+//                               READ_DEVICE_REG byte count 0 or > 8
+//   0x006 INVALID_LENGTH        header length != words received
+//   +mbx_err_noopen (0x3FF)     READ / SET_CS / READ_DEVICE_REG / CLOSE
+//                               without OPEN
+//   +mbx_err_reopen (0x1FF)     second OPEN while open (+mbx_reopen_ok:
+//                               accepted)
+// The SDM keeps the flash "open" state over a SoC (fabric) reset; the
+// client FIFOs and a response in flight are cleared by it.
+//   +mbx_need_cs   READ without SET_CS after OPEN -> +mbx_err_noopen
+//                  (default: accepted, TB log)
+//
+// Flash: +flash_size (default 16 MiB, MT25QU128) filled with 0xFF;
+// +flash=<file>[@<offset>] (repeatable) loads binaries.
+// Fault injection (+mbx_fault=<spec>, repeatable; <cmd> = open, close,
+// set_cs, read, devreg; <n> = 1-based occurrence of that command, 0 = all):
+//   err:<cmd>:<n>:<code>   the command is answered with error <code>
+//   drop:<cmd>:<n>         no response at all (the SDM goes idle again)
+//   hang:<cmd>:<n>         no response and the SDM takes no further command
+//   short:<cmd>:<n>        READ: the response announces and carries one word
+//                          less than requested
+//   cut:<cmd>:<n>          READ: the header announces all words, only the
+//                          first half is delivered, then the SDM goes idle
+//                          (response stalls in the middle)
+// +mbx_flip=<flash offset>  repeatable: QSPI_READ returns that flash byte
+//                           with bit 0 inverted (transfer corruption)
+// +mbx_preopen           the SDM starts with the flash already OPEN for
+//                        this client (e.g. a reset in the middle of an
+//                        earlier load)
+// +mbx_off               no slave at 0x9600_0000 (DECERR, as without the
+//                        mailbox in the PD system)
+// +mbx_irq=<n>           drive irq[n+1] (PD IRQ n) with the client irq
+//                        (system.tcl: PD IRQ 2)
+// +mbx_log=<n>           log the first n commands (default 64)
+// ---------------------------------------------------------------------------
+static const uint32_t MBX_BASE = 0x96000000, MBX_SPAN = 0x40;
+
+struct MbxFault { std::string kind; int cmd; unsigned n; uint32_t code; };
+
+struct Mailbox {
+    // configuration
+    bool present = true;
+    unsigned cmd_depth = 16, rsp_depth = 1024, max_words = 256;
+    uint64_t cmd_lat = 400, word_lat = 16;
+    uint32_t err_noopen = 0x3FF, err_reopen = 0x1FF;
+    bool reopen_ok = false, need_cs = false;
+    unsigned log_left = 64;
+    std::vector<uint8_t> flash;
+    std::vector<uint32_t> flips;
+    std::vector<MbxFault> faults;
+    int irq_pd = -1;
+    // client
+    struct W { uint32_t d; bool sop, eop; };
+    std::deque<W> cmdf, rspf;
+    bool sop_en = true;
+    uint32_t ier = 0, timer1 = 0x07FFFFFF, timer2 = 0x07FFFFFF;
+    bool st_rd_empty = false;
+    bool irq = false;
+    // SDM
+    std::vector<uint32_t> pkt;            // packet being received
+    std::deque<uint32_t> out;             // response words still to push
+    bool busy = false, hung = false, out_sop_pending = false;
+    uint64_t next_push = 0;
+    bool open = false, cs_set = false;
+    // statistics
+    uint64_t n_cmd = 0, n_open = 0, n_close = 0, n_cs = 0, n_read = 0, n_devreg = 0, n_other = 0;
+    uint64_t n_err = 0, n_drop = 0, rd_words = 0, max_rd_words = 0, n_rd_empty = 0, n_wr_stall = 0;
+    uint64_t n_cmd_rsp_pending = 0, n_bad_len = 0, n_close_wr = 0, n_open_wr = 0;
+    uint64_t rd_min = ~0ull, rd_max = 0, open_at_cycle = 0, close_at_cycle = 0, first_cmd_at = 0;
+    uint64_t rsp_max_fill = 0, cmd_max_fill = 0;
+    uint64_t occ[5] = {0, 0, 0, 0, 0};
+    std::vector<std::string> seq;         // command sequence (names), first 4096
+    uint64_t n_flipped = 0;
+
+    static int cmd_idx(uint32_t c) {
+        switch (c) { case 0x32: return 0; case 0x33: return 1; case 0x34: return 2; case 0x3A: return 3; case 0x35: return 4; default: return -1; }
+    }
+    static int name_idx(const std::string &s) {
+        if (s == "open") return 0; if (s == "close") return 1; if (s == "set_cs") return 2;
+        if (s == "read") return 3; if (s == "devreg") return 4; return -1;
+    }
+    static const char *cmd_name(uint32_t c) {
+        switch (c) { case 0x32: return "OPEN"; case 0x33: return "CLOSE"; case 0x34: return "SET_CS"; case 0x3A: return "READ";
+                     case 0x35: return "READ_DEVICE_REG"; default: return "?"; }
+    }
+    uint32_t isr() const {
+        return (rspf.empty() ? 0 : 1) | (cmdf.size() < cmd_depth ? 2 : 0) | (st_rd_empty ? 0x200 : 0);
+    }
+    bool can_write(uint32_t off) const {
+        uint32_t r = off & 0x3C;
+        return !((r == 0x00 || r == 0x04) && cmdf.size() >= cmd_depth);
+    }
+    uint64_t n_acc = 0;
+    uint32_t read(uint32_t off) {
+        n_acc++;
+        switch (off & 0x3C) {
+        case 0x08: return cmd_depth - (uint32_t)cmdf.size();
+        case 0x14:
+            if (rspf.empty()) {
+                st_rd_empty = true; n_rd_empty++;
+                if (n_rd_empty <= 10) TBLOG("MBX VIOLATION: RSP_DATA read with an empty response FIFO (ISR bit 9 set)");
+                return 0;
+            } else {
+                uint32_t v = rspf.front().d; rspf.pop_front(); return v;
+            }
+        case 0x18:
+            if (rspf.empty()) return 0;
+            return (uint32_t)rspf.size() << 2 | (rspf.front().eop ? 2 : 0) | (rspf.front().sop ? 1 : 0);
+        case 0x1C: return ier;
+        case 0x20: return isr();
+        case 0x24: return timer1;
+        case 0x28: return timer2;
+        default: return 0;
+        }
+    }
+    void write(uint32_t off, uint32_t v) {
+        n_acc++;
+        switch (off & 0x3C) {
+        case 0x00: case 0x04: {
+            bool eop = (off & 0x3C) == 0x04;
+            if (cmdf.size() >= cmd_depth) { n_wr_stall++; return; }   // cannot happen: can_write() holds the write
+            if (sop_en) {
+                if (!first_cmd_at) first_cmd_at = g_cycle;
+                if (!rspf.empty() || busy) {
+                    n_cmd_rsp_pending++;
+                    TBLOG("MBX: new command 0x%08x written while %zu response word(s) are unread / the SDM is busy (%d)",
+                          v, rspf.size(), (int)busy);
+                }
+            }
+            if (eop) {
+                // count CLOSE/OPEN packets as written by software (even if the SDM never answers)
+                uint32_t hdr = sop_en ? v : 0;
+                if (!sop_en) { for (auto it = cmdf.rbegin(); it != cmdf.rend(); ++it) if (it->sop) { hdr = it->d; break; }
+                               if (!hdr && !pkt.empty()) hdr = pkt[0]; }
+                if ((hdr & 0x7FF) == 0x33) n_close_wr++;
+                if ((hdr & 0x7FF) == 0x32) n_open_wr++;
+            }
+            cmdf.push_back({v, sop_en, eop});
+            cmd_max_fill = std::max<uint64_t>(cmd_max_fill, cmdf.size());
+            sop_en = eop;
+            break;
+        }
+        case 0x1C: ier = v & 0x3FB; break;
+        case 0x24: case 0x28: {
+            uint32_t &t = (off & 0x3C) == 0x24 ? timer1 : timer2;
+            t = (v & 0x80000000u) | ((v & 0x7FFFFFFF) ? (v & 0x7FFFFFFF) : 0x07FFFFFF);
+            if (v & 0x80000000u) TBLOG("MBX: TIMER%d enabled (0x%08x): timeouts are not modelled", (off & 0x3C) == 0x24 ? 1 : 2, v);
+            break;
+        }
+        default: break;
+        }
+    }
+    const MbxFault *fault_for(uint32_t c) {
+        int ci = cmd_idx(c);
+        if (ci < 0) return nullptr;
+        for (auto &f : faults) if (f.cmd == ci && (f.n == 0 || f.n == occ[ci])) return &f;
+        return nullptr;
+    }
+    void respond(uint32_t hdr, uint32_t err, const std::vector<uint32_t> &data) {
+        out.clear();
+        out.push_back((hdr & 0xFF000000u) | ((uint32_t)data.size() & 0x7FF) << 12 | (err & 0x7FF));
+        for (auto d : data) out.push_back(d);
+        next_push = g_cycle + (cmd_lat ? cmd_lat : 1);
+        if (err) n_err++;
+    }
+    void execute() {
+        uint32_t hdr = pkt[0], c = hdr & 0x7FF, len = (hdr >> 12) & 0x7FF;
+        std::vector<uint32_t> args(pkt.begin() + 1, pkt.end());
+        n_cmd++;
+        int ci = cmd_idx(c);
+        if (ci >= 0) occ[ci]++;
+        switch (c) { case 0x32: n_open++; break; case 0x33: n_close++; break; case 0x34: n_cs++; break;
+                     case 0x3A: n_read++; break; case 0x35: n_devreg++; break; default: n_other++; break; }
+        if (seq.size() < 4096) seq.push_back(cmd_name(c));
+        bool lg = log_left > 0;
+        if (lg) log_left--;
+        std::vector<uint32_t> data;
+        uint32_t err = 0;
+        const MbxFault *f = fault_for(c);
+        auto noopen = [&]() { if (!open) { err = err_noopen; return true; } return false; };
+        if (args.size() != len) { err = 0x006; n_bad_len++; }
+        else switch (c) {
+        case 0x32:
+            if (open && !reopen_ok) err = err_reopen;
+            else { open = true; cs_set = false; open_at_cycle = g_cycle; }
+            break;
+        case 0x33:
+            if (!noopen()) { open = false; cs_set = false; close_at_cycle = g_cycle; }
+            break;
+        case 0x34:
+            if (!noopen()) { if (args[0] != 0) err = 0x004; else cs_set = true; }
+            break;
+        case 0x35:
+            if (!noopen()) {
+                uint32_t nb = args[1];
+                if (nb == 0 || nb > 8) err = 0x004;
+                else {
+                    uint8_t id[8] = {0};
+                    if (args[0] == 0x9F || args[0] == 0xAF) { id[0] = 0x20; id[1] = 0xBB; id[2] = 0x18; id[3] = 0x10; }
+                    for (uint32_t k = 0; k < (nb + 3) / 4; k++) {
+                        uint32_t w = 0;
+                        for (uint32_t b = 0; b < 4 && 4 * k + b < nb; b++) w |= (uint32_t)id[4 * k + b] << (8 * b);
+                        data.push_back(w);
+                    }
+                }
+            }
+            break;
+        case 0x3A:
+            if (!noopen()) {
+                uint32_t off = args[0], n = args[1];
+                if (need_cs && !cs_set) err = err_noopen;
+                else if ((off & 3) || n == 0 || n > max_words || (uint64_t)off + 4ull * n > flash.size()) err = 0x004;
+                else {
+                    if (!cs_set && n_read == 1) TBLOG("MBX: QSPI_READ without QSPI_SET_CS after OPEN (accepted)");
+                    if (f && f->kind == "short") n--;
+                    if (f && f->kind == "cut") cut_to = n / 2 + 1;   // header + n/2 words
+                    for (uint32_t k = 0; k < n; k++) { uint32_t w; memcpy(&w, &flash[off + 4 * k], 4); data.push_back(w); }
+                    for (auto fo : flips)
+                        if (fo >= off && fo < off + 4 * n) { data[(fo - off) / 4] ^= 1u << (8 * ((fo - off) & 3)); n_flipped++; }
+                    rd_words += n; max_rd_words = std::max<uint64_t>(max_rd_words, args[1]);
+                    rd_min = std::min<uint64_t>(rd_min, off); rd_max = std::max<uint64_t>(rd_max, (uint64_t)off + 4ull * args[1]);
+                }
+            }
+            break;
+        default: err = 0x001; break;
+        }
+        if (f && f->kind == "err") { err = f->code; data.clear(); }
+        if (lg) {
+            std::string a;
+            for (auto x : args) { char b[16]; snprintf(b, sizeof b, " 0x%x", x); a += b; }
+            TBLOG("MBX cmd #%llu %s (0x%03x, id %u, len %u, args%s) -> err 0x%03x, %zu word(s)%s",
+                  (unsigned long long)n_cmd, cmd_name(c), c, (hdr >> 24) & 0xF, len, a.empty() ? " -" : a.c_str(), err, data.size(),
+                  f ? (" [fault " + f->kind + "]").c_str() : "");
+        }
+        if (f && (f->kind == "drop" || f->kind == "hang")) {
+            n_drop++;
+            TBLOG("MBX fault: no response to %s #%llu%s", cmd_name(c), (unsigned long long)occ[ci],
+                  f->kind == "hang" ? ", SDM hangs (no further command is taken)" : "");
+            if (f->kind == "hang") { hung = true; busy = true; } else busy = false;
+            return;
+        }
+        respond(hdr, err, data);
+        if (cut_to) {
+            TBLOG("MBX fault: response of %s #%llu announces %zu words, only %zu are delivered", cmd_name(c),
+                  (unsigned long long)occ[ci], data.size(), (size_t)cut_to - 1);
+            while (out.size() > cut_to) out.pop_back();
+            out_cut = true; cut_to = 0;
+        }
+    }
+    size_t cut_to = 0;
+    bool out_cut = false;
+    void tick() {
+        if (!present) return;
+        if (busy && !hung) {
+            if (out.empty()) busy = false;
+            else if (g_cycle >= next_push && rspf.size() < rsp_depth) {
+                W w{out.front(), false, out.size() == 1 && !out_cut};
+                if (out.size() == 1) out_cut = false;
+                w.sop = out_sop_pending; out_sop_pending = false;
+                rspf.push_back(w); out.pop_front();
+                rsp_max_fill = std::max<uint64_t>(rsp_max_fill, rspf.size());
+                next_push = g_cycle + (word_lat ? word_lat : 1);
+                if (out.empty()) busy = false;
+            }
+        } else if (!busy && !hung && !cmdf.empty()) {
+            W w = cmdf.front(); cmdf.pop_front();
+            if (w.sop) pkt.clear();
+            pkt.push_back(w.d);
+            if (w.eop) {
+                busy = true; out_sop_pending = true;
+                execute();
+                pkt.clear();
+            }
+        }
+        bool n = (isr() & ier) != 0;
+        irq = n;
+    }
+    void soc_reset() {
+        cmdf.clear(); rspf.clear(); out.clear(); pkt.clear();
+        sop_en = true; ier = 0; timer1 = timer2 = 0x07FFFFFF; st_rd_empty = false; irq = false;
+        if (!hung) busy = false;
+        TBLOG("MBX: client reset (FIFOs cleared); SDM keeps QSPI %s", open ? "OPEN" : "closed");
+    }
+};
+static Mailbox g_mbx;
+
+// ---------------------------------------------------------------------------
 // Testbench control
 // ---------------------------------------------------------------------------
 static bool g_finish = false;
@@ -515,6 +861,7 @@ static uint32_t pbus_read(uint32_t addr, int &resp)
     if (a - PIO_IN_BASE < PIO_SPAN) return g_pio.read_in(a - PIO_IN_BASE);
     if (a - PIO_OUT_BASE < PIO_SPAN) return g_pio.read_out(a - PIO_OUT_BASE);
     if (a - SIMCTL_BASE < 0x100) return simctl_read(a - SIMCTL_BASE);
+    if (g_mbx.present && a - MBX_BASE < MBX_SPAN) return g_mbx.read(a - MBX_BASE);
     resp = 3;
     g_p_decerr++;
     TBLOG("pBus DECERR read 0x%08x", addr);
@@ -540,6 +887,7 @@ static int pbus_write(uint32_t addr, uint32_t data, uint8_t strb)
     if (a - PIO_IN_BASE < PIO_SPAN) return 0;   // input PIO: writes ignored
     if (a - PIO_OUT_BASE < PIO_SPAN) { g_pio.write_out(a - PIO_OUT_BASE, data); return 0; }
     if (a - SIMCTL_BASE < 0x100) { simctl_write(a - SIMCTL_BASE, data); return 0; }
+    if (g_mbx.present && a - MBX_BASE < MBX_SPAN) { if (strb) g_mbx.write(a - MBX_BASE, data); return 0; }
     g_p_decerr++;
     TBLOG("pBus DECERR write 0x%08x data 0x%08x", addr, data);
     return 3;
@@ -635,6 +983,11 @@ struct PBus {
         if (w_hs) w.push_back({t->m_axi_periph_wdata, t->m_axi_periph_wstrb});
         if (bvalid && t->m_axi_periph_bready) b.pop_front();
         while (!aw.empty() && !w.empty()) {
+            // mailbox CMD/EOP: Avalon waitrequest while the command FIFO is full
+            if (g_mbx.present && aw.front() - MBX_BASE < MBX_SPAN && !g_mbx.can_write(aw.front() - MBX_BASE)) {
+                g_mbx.n_wr_stall++;
+                break;
+            }
             bus_log("pBus AW 0x%08x W 0x%08x strb %x", aw.front(), w.front().first, w.front().second);
             int resp = pbus_write(aw.front(), w.front().first, w.front().second);
             b.push_back({lat - 1 + jit_delay(6), 0, resp});
@@ -1072,6 +1425,53 @@ int main(int argc, char **argv)
     g_echo = !parg_flag("quiet");
     if (parg_str("txlog", s)) g_txlog = fopen(s.c_str(), "w");
     g_pio.in = (uint32_t)parg_u64("pio_in", 0x4);
+    if (parg_str("sw", s)) g_pio.in = (g_pio.in & ~3u) | ((uint32_t)strtoul(s.c_str(), nullptr, 0) & 3u);
+    // mailbox / SDM / flash model
+    g_mbx.present = !parg_flag("mbx_off");
+    g_mbx.cmd_depth = (unsigned)parg_u64("mbx_cmd_depth", 16);
+    g_mbx.rsp_depth = (unsigned)parg_u64("mbx_rsp_depth", 1024);
+    g_mbx.max_words = (unsigned)parg_u64("mbx_max_words", 256);
+    g_mbx.cmd_lat = parg_u64("mbx_cmd_lat", 400);
+    g_mbx.word_lat = parg_u64("mbx_word_lat", 16);
+    g_mbx.err_noopen = (uint32_t)parg_u64("mbx_err_noopen", 0x3FF);
+    g_mbx.err_reopen = (uint32_t)parg_u64("mbx_err_reopen", 0x1FF);
+    g_mbx.reopen_ok = parg_flag("mbx_reopen_ok");
+    g_mbx.need_cs = parg_flag("mbx_need_cs");
+    g_mbx.open = parg_flag("mbx_preopen");
+    g_mbx.log_left = (unsigned)parg_u64("mbx_log", 64);
+    g_mbx.irq_pd = parg_flag("mbx_irq") ? (int)parg_u64("mbx_irq", 2) : -1;
+    g_mbx.flash.assign((size_t)parg_u64("flash_size", 16u << 20), 0xFF);
+    for (auto &fl : parg_all("flash")) {
+        size_t at = fl.rfind('@');
+        uint32_t off = at == std::string::npos ? 0 : (uint32_t)strtoul(fl.substr(at + 1).c_str(), nullptr, 0);
+        std::string fn = at == std::string::npos ? fl : fl.substr(0, at);
+        std::vector<uint8_t> img = read_file(fn);
+        if ((uint64_t)off + img.size() > g_mbx.flash.size()) { TBLOG("flash: %s does not fit at 0x%x", fn.c_str(), off); return 1; }
+        std::copy(img.begin(), img.end(), g_mbx.flash.begin() + off);
+        TBLOG("flash: %s (%zu bytes) -> flash offset 0x%08x", fn.c_str(), img.size(), off);
+    }
+    for (auto &fo : parg_all("mbx_flip")) g_mbx.flips.push_back((uint32_t)strtoul(fo.c_str(), nullptr, 0));
+    for (auto &fs : parg_all("mbx_fault")) {
+        // <kind>:<cmd>:<n>[:<code>]
+        std::vector<std::string> p; size_t b = 0, e;
+        while ((e = fs.find(':', b)) != std::string::npos) { p.push_back(fs.substr(b, e - b)); b = e + 1; }
+        p.push_back(fs.substr(b));
+        MbxFault f;
+        f.kind = p[0];
+        f.cmd = p.size() > 1 ? Mailbox::name_idx(p[1]) : -1;
+        f.n = p.size() > 2 ? (unsigned)strtoul(p[2].c_str(), nullptr, 0) : 1;
+        f.code = p.size() > 3 ? (uint32_t)strtoul(p[3].c_str(), nullptr, 0) : 0x3FF;
+        if (f.cmd < 0 || (f.kind != "err" && f.kind != "drop" && f.kind != "hang" && f.kind != "short" && f.kind != "cut")) {
+            TBLOG("+mbx_fault=<err|drop|hang|short|cut>:<open|close|set_cs|read|devreg>:<n>[:<code>] expected, got %s", fs.c_str()); return 1;
+        }
+        g_mbx.faults.push_back(f);
+        TBLOG("MBX fault armed: %s on %s #%u%s", f.kind.c_str(), p[1].c_str(), f.n, f.kind == "err" ? (" code " + p[3 < p.size() ? 3 : 0]).c_str() : "");
+    }
+    if (g_mbx.present)
+        TBLOG("MBX at 0x%08x: intel_mailbox_client (cmd FIFO %u, rsp FIFO %u), SDM: %llu cycles/command, %llu cycles/word, "
+              "max %u words/READ, flash %zu bytes", MBX_BASE, g_mbx.cmd_depth, g_mbx.rsp_depth,
+              (unsigned long long)g_mbx.cmd_lat, (unsigned long long)g_mbx.word_lat, g_mbx.max_words, g_mbx.flash.size());
+    else TBLOG("MBX: not present (+mbx_off): 0x%08x decodes to DECERR", MBX_BASE);
     TBLOG("PIO_IN {KEY[1], SW[1:0]} = 0x%x", g_pio.in & 7);
     g_srst_delay = parg_u64("srst_delay", 3);
     g_srst_hold = parg_u64("srst_hold", 65536);
@@ -1148,6 +1548,7 @@ int main(int argc, char **argv)
             size_t lost = g_u16.soc_reset();
             size_t pb = pbus.soc_reset(), mb = mbus.soc_reset();
             g_pio.soc_reset();
+            if (g_mbx.present) g_mbx.soc_reset();
             g_irq_level = 0;
             g_rx.soc_reset();
             if (srst_clear_ddr) g_ddr.pages.clear();
@@ -1178,7 +1579,8 @@ int main(int argc, char **argv)
         // ---- before the rising edge: slave outputs, settle, sample ----
         pbus.drive(top.get());
         mbus.drive(top.get());
-        top->irq = (g_u16.irq ? 1u : 0u) | (g_irq_level >> 1);   // port bit 0 = irq[1]
+        top->irq = (g_u16.irq ? 1u : 0u) | (g_irq_level >> 1)    // port bit 0 = irq[1]
+                   | ((g_mbx.irq && g_mbx.irq_pd >= 0) ? 1u << g_mbx.irq_pd : 0u);
         top->eval();
         dump();
         if (top->aresetn) {
@@ -1192,6 +1594,7 @@ int main(int argc, char **argv)
         pbus.age();
         mbus.age();
         g_u16.tick();
+        g_mbx.tick();
         g_rx.tick();
         top->aclk = 0;
 
@@ -1202,6 +1605,11 @@ int main(int argc, char **argv)
             std::string tail = g_con.substr(g_con.size() > 40 ? g_con.size() - 40 : 0);
             for (auto &c : tail) if (c == '\r' || c == '\n') c = '|';
             TBLOG("first instruction fetch from SDRAM: UART TX %s, console ends with \"%s\"", busy ? "BUSY" : "idle (TEMT)", tail.c_str());
+            if (g_mbx.present && g_mbx.n_cmd + g_mbx.cmdf.size())
+                TBLOG("MBX at the first instruction fetch from SDRAM: QSPI %s, commands=%llu (CLOSE written %llu), "
+                      "response FIFO %zu word(s), command FIFO %zu word(s), SDM %s",
+                      g_mbx.open ? "OPEN" : "closed", (unsigned long long)g_mbx.n_cmd, (unsigned long long)g_mbx.n_close_wr,
+                      g_mbx.rspf.size(), g_mbx.cmdf.size(), g_mbx.busy ? "busy" : "idle");
             if (!tx_end.empty()) {
                 bool ok = !busy && g_con.size() >= tx_end.size() && g_con.compare(g_con.size() - tx_end.size(), tx_end.size(), tx_end) == 0;
                 if (!ok) { fail = true; why = "TX not drained before the jump"; }
@@ -1292,6 +1700,33 @@ int main(int argc, char **argv)
         size_t n = count_occ(g_con, e.first);
         TBLOG("expect_n \"%s\": %zu (expected %zu)", e.first.c_str(), n, e.second);
         if (n != e.second && !fail) { fail = true; why = "expect_n count mismatch"; }
+    }
+    if (g_mbx.present) {
+        std::string sq;
+        size_t ns = g_mbx.seq.size();
+        for (size_t k = 0; k < ns; k++) {
+            if (ns > 12 && k == 6) { sq += " ... (" + std::to_string(ns - 12) + " more)"; k = ns - 6; }
+            sq += " " + g_mbx.seq[k];
+        }
+        TBLOG("MBX: CSR accesses=%llu", (unsigned long long)g_mbx.n_acc);
+        TBLOG("MBX: commands=%llu OPEN=%llu SET_CS=%llu READ=%llu READ_DEVICE_REG=%llu CLOSE=%llu other=%llu errors=%llu "
+              "dropped=%llu bad_len=%llu | OPEN written=%llu CLOSE written=%llu | QSPI %s at the end | READ words=%llu "
+              "max words/READ=%llu range=[0x%llx,0x%llx) flipped=%llu | rsp_empty_reads=%llu cmd_with_rsp_pending=%llu "
+              "cmd_wr_stalls=%llu max fill cmd/rsp=%llu/%llu | IER=0x%x ISR=0x%x",
+              (unsigned long long)g_mbx.n_cmd, (unsigned long long)g_mbx.n_open, (unsigned long long)g_mbx.n_cs,
+              (unsigned long long)g_mbx.n_read, (unsigned long long)g_mbx.n_devreg, (unsigned long long)g_mbx.n_close,
+              (unsigned long long)g_mbx.n_other, (unsigned long long)g_mbx.n_err, (unsigned long long)g_mbx.n_drop,
+              (unsigned long long)g_mbx.n_bad_len, (unsigned long long)g_mbx.n_open_wr, (unsigned long long)g_mbx.n_close_wr,
+              g_mbx.open ? "OPEN" : "closed", (unsigned long long)g_mbx.rd_words, (unsigned long long)g_mbx.max_rd_words,
+              (unsigned long long)(g_mbx.rd_words ? g_mbx.rd_min : 0), (unsigned long long)g_mbx.rd_max,
+              (unsigned long long)g_mbx.n_flipped, (unsigned long long)g_mbx.n_rd_empty,
+              (unsigned long long)g_mbx.n_cmd_rsp_pending, (unsigned long long)g_mbx.n_wr_stall,
+              (unsigned long long)g_mbx.cmd_max_fill, (unsigned long long)g_mbx.rsp_max_fill, g_mbx.ier, g_mbx.isr());
+        TBLOG("MBX sequence:%s", sq.empty() ? " -" : sq.c_str());
+        if (g_mbx.first_cmd_at)
+            TBLOG("MBX timing: first command at cycle %llu, OPEN accepted at %llu, CLOSE at %llu",
+                  (unsigned long long)g_mbx.first_cmd_at, (unsigned long long)g_mbx.open_at_cycle,
+                  (unsigned long long)g_mbx.close_at_cycle);
     }
     TBLOG("AXI protocol violations by the masters: %llu", (unsigned long long)g_axi_viol);
     if (fail) {
