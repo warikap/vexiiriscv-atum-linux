@@ -1,0 +1,5 @@
+# Build outputs and fetched upstream sources
+bench/build/
+bench/upstream/
+__pycache__/
+*.log

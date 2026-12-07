@@ -15,6 +15,10 @@
 #   rom-check    check that the boot memory of the built design holds
 #                BOOTROM_HEX (scripts/rom_check.sh; after asm, prerequisite
 #                of the copy to rev/)
+#   util-report  utilization (whole design and per block: ALM, ALUT,
+#                registers, MLAB, M20K, DSP) and slack/Fmax tables of the
+#                finished build into reports/ (scripts/util_report.tcl,
+#                read only, no rebuild)
 #
 # Build settings (command line or environment; a change regenerates the
 # Platform Designer system through the content stamp sys_config.txt):
@@ -140,3 +144,21 @@ $(ROM_CHECK_OK): $(SOF_FILE) $(BOOTROM_COPY) $(BOOTROM_HEX) scripts/rom_check.sh
 		$(BOOTROM_COPY) $(BOOTROM_HEX) $@
 
 $(REV_STAMP): $(ROM_CHECK_OK)
+
+# utilization and timing tables of the finished build (read only; see
+# scripts/util_report.tcl and reports/README.md): writes
+# $(UTIL_DIR)/resources.csv and timing.csv. The design label names the
+# rev/ copy with the same md5 as the current .sof, if there is one. Only
+# the existing reports are read, the build is not rerun (no prerequisite).
+UTIL_DIR ?= reports
+
+.PHONY: util-report
+util-report:
+	@test -f $(STA_STAMP) || { echo "ERROR: no finished timing analysis ($(STA_STAMP))"; exit 1; }
+	@sum=$$(md5sum $(SOF_FILE) | cut -d' ' -f1); \
+	ref=$$(grep -l "^$$sum " $(REV_DIR)/*.sof.md5 2>/dev/null | head -n1); \
+	rev=$$(basename "$$ref" .sof.md5 | sed 's/^$(FPGA_TOP)_//'); \
+	label="$(FPGA_TOP)$${ref:+ $$rev} md5 $$(echo $$sum | cut -c1-8)"; \
+	echo "design label: $$label"; \
+	mkdir -p $(UTIL_DIR) && odir=$$(realpath $(UTIL_DIR)) && \
+	cd $(PROJ_DIR) && quartus_sta -t $(abspath scripts/util_report.tcl) $(FPGA_TOP) "$$odir" "$$label"

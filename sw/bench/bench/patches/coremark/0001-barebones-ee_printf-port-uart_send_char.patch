@@ -1,0 +1,37 @@
+barebones/ee_printf.c: let the port provide uart_send_char()
+
+The barebones template stops the build with #error inside a stub
+uart_send_char(). Replace the stub with a declaration; the function is
+implemented in bench/coremark/core_portme.c (UART output and verdict
+sniffing). ee_printf.c is a porting file, the benchmark sources are not
+touched.
+
+--- a/barebones/ee_printf.c
++++ b/barebones/ee_printf.c
+@@ -659,24 +659,8 @@
+     return str - buf;
+ }
+ 
+-void
+-uart_send_char(char c)
+-{
+-#error "You must implement the method uart_send_char to use this file!\n";
+-    /*	Output of a char to a UART usually follows the following model:
+-            Wait until UART is ready
+-            Write char to UART
+-            Wait until UART is done
+-
+-            Or in code:
+-            while (*UART_CONTROL_ADDRESS != UART_READY);
+-            *UART_DATA_ADDRESS = c;
+-            while (*UART_CONTROL_ADDRESS != UART_READY);
+-
+-            Check the UART sample code on your platform or the board
+-       documentation.
+-    */
+-}
++/* Implemented by the port (bench/coremark/core_portme.c) */
++void uart_send_char(char c);
+ 
+ int
+ ee_printf(const char *fmt, ...)

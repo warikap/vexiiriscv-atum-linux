@@ -1,0 +1,3 @@
+board,core,config,design,scope,instance,cpu_hz,alm,alut,ff,io_ff,mlab_bits,mlabs,mlab_alm,m20k,block_mem_bits,dsp,pins,wns_ns,whs_ns,fmax_mhz,note
+atum-a3-nano,vexiiriscv,E2,VexiiAtum.v (rev107 netlist),core-ooc,VexiiAtum,133333333,6060.0,7147,9652,0,5176,,,26,195840,2,0,0.809,0.039,149.45,"out of context: SocGen netlist VexiiAtum (core + CLINT + PLIC + bridges) alone, all ports virtual pins, 7.5 ns clock, default settings; compare with the vexii_axi row of resources.csv; ALM (Agilex 3), not 7-series LUT"
+atum-a3-nano,vexiiriscv,E2,VexiiAtum.v (rev107 netlist),core-ooc-entity,VexiiAtum|vexiis_0_logic_core,133333333,4965.2,5879,7846,,,,,26,,2,,,,,"VexiiRiscv entity inside the same out-of-context run; compare with the core-in-context row of resources.csv"

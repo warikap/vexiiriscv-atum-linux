@@ -1,0 +1,6 @@
+item,clock,period_ns,setup_slack_ns,setup_corner,hold_slack_ns,hold_corner,fmax_mhz,restricted_fmax_mhz,source
+clock,DRAM_CLK,7.500,0.167,Slow fix6 100C Model,1.466,Slow fix6a 0C Model,,,"stored Timing Analyzer summary, all corners"
+clock,altera_int_osc_clk,4.000,0.553,Slow fix6a 0C Model,0.038,Fast fix6 0C Model,290.11,250.0,"stored Timing Analyzer summary, all corners"
+clock,u_soc|pll|pll_outclk0,7.500,0.152,Slow fix6 100C Model,0.015,Fast fix6 0C Model,141.96,141.96,"stored Timing Analyzer summary, all corners"
+sys_reg2reg,u_soc|pll|pll_outclk0,7.500,0.456,7_slow_fix6a_0c,0.015,MIN_fast_fix6_0c,141.96,,"recomputed, all corners; fmax = 1/(T - WNS)"
+core_from_to,u_soc|pll|pll_outclk0,7.500,0.713,7_slow_fix6_0c,0.035,MIN_fast_fix6_0c,147.34,,"recomputed, all corners; fmax = 1/(T - WNS)"
