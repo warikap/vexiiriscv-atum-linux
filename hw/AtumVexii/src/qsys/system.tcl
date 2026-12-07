@@ -5,9 +5,10 @@
 # Run by qsys-script inside the Quartus project directory (QSYS_TCL in
 # ../../Makefile, see ../../../common/quartus.mk); writes atum_soc.qsys.
 # Settings come from ../../Makefile as Tcl globals (QSYS_VARS, see env_or):
-#   SYS_HZ         system clock in Hz (default 125000000)
+#   SYS_HZ         system clock in Hz (default 133333333; 125000000 is
+#                  the fallback, see ../../Makefile)
 #   DRAM_PHASE_PS  phase of the DRAM_CLK PLL output against the system
-#                  clock in ps, negative = DRAM_CLK earlier (default -6800,
+#                  clock in ps, negative = DRAM_CLK earlier (default -6950,
 #                  see ../constr/sdram.sdc)
 #   BOOTROM_INIT   boot ROM init file name, relative to the project
 #                  directory (default bootrom.hex)
@@ -58,8 +59,8 @@ proc env_or {name default} {
     return $default
 }
 
-set SYS_HZ        [env_or SYS_HZ 125000000]
-set DRAM_PHASE_PS [env_or DRAM_PHASE_PS -6800]
+set SYS_HZ        [env_or SYS_HZ 133333333]
+set DRAM_PHASE_PS [env_or DRAM_PHASE_PS -6950]
 set BOOTROM_INIT  [env_or BOOTROM_INIT bootrom.hex]
 set SYS_MHZ       [expr {$SYS_HZ / 1.0e6}]
 

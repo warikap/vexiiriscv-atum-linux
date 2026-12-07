@@ -26,7 +26,7 @@ inherit deploy nopackages
 
 # System clock from the machine configuration; part of the task signature,
 # so changing it rebuilds the DTB (and OpenSBI)
-ATUM_SYS_HZ ??= "125000000"
+ATUM_SYS_HZ ??= "133333333"
 # Number of "<value>; /* SYS_HZ */" lines expected in the DTS (timebase,
 # CPU clock, UART clock), as DTS_SYS_HZ_N in sw/opensbi/Makefile
 ATUM_DTS_SYS_HZ_N = "3"

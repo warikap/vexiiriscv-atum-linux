@@ -3,7 +3,8 @@
 Yocto (scarthgap) layer for VexiiRiscv on the Terasic Atum A3 Nano
 (Agilex 3): machine `atum-vexii` (rv32ima, ilp32 soft-float), linux-yocto
 6.6 with a bundled BusyBox initramfs (`atum-image-initramfs`), board DTB
-from `sw/dts` (system clock `ATUM_SYS_HZ`, default 125 MHz), and upstream
+from `sw/dts` (system clock `ATUM_SYS_HZ`, default 133.33 MHz;
+125 MHz fallback: `kas build atum-vexii.yml:meta-atum-vexii/kas/sys-hz-125.yml`), and upstream
 OpenSBI 1.4 (`generic`) as `fw_payload` with Linux and the DTB built in.
 Build: `kas build atum-vexii.yml` in the repository root.
 

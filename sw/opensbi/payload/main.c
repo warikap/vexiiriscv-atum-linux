@@ -23,10 +23,10 @@
 #include "sbi.h"
 
 #ifndef TIMEBASE_HZ
-#define TIMEBASE_HZ	125000000u
+#define TIMEBASE_HZ	133333333u
 #endif
 #ifndef TIMER_TICKS
-#define TIMER_TICKS	1250000u	/* 10 ms at 125 MHz */
+#define TIMER_TICKS	1333333u	/* 10 ms at 133.33 MHz */
 #endif
 #ifndef TIMER_N
 #define TIMER_N		4

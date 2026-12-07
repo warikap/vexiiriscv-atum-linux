@@ -43,9 +43,10 @@
 
 /* System clock: CPU, buses, SDRAM controller and peripherals share one
  * clock (also the mcycle and mtime rate and the UART baud clock). Set by
- * the Makefile (CPU_HZ), 125 MHz in v1, later 133.33 / 166.67 MHz. */
+ * the Makefile (CPU_HZ): 133.33 MHz by default, 125 MHz fallback variant,
+ * later 166.67 MHz. */
 #ifndef CPU_HZ
-#define CPU_HZ              125000000u
+#define CPU_HZ              133333333u
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -127,7 +128,7 @@ static inline uint32_t rdcycle(void)
     return v;
 }
 
-/* Full 64-bit mcycle (the low half wraps after 34.4 s at 125 MHz) */
+/* Full 64-bit mcycle (the low half wraps after 32.2 s at 133.33 MHz) */
 static inline uint64_t rdcycle64(void)
 {
     uint32_t hi, lo, hi2;

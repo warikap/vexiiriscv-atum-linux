@@ -17,8 +17,10 @@
 # the same reason. That skew is modelled. The board traces are not
 # (no data from Terasic), see the trace_* values below.
 
-# Relations (tCK = 8 ns at 125 MHz; x = -DRAM_PHASE_PS, 0 < x < tCK: the
-# DRAM_CLK edges are x earlier than the sys_clk edges at the PLL):
+# Relations (tCK = 7.5 ns at the default 133.33 MHz, 8 ns at the 125 MHz
+# fallback; x = -DRAM_PHASE_PS, 0 < x < tCK: the DRAM_CLK edges are x
+# earlier than the sys_clk edges at the PLL; the clocks come from the
+# IOPLL SDC, so nothing below depends on the frequency by a constant):
 # - Write / command: launched by sys_clk at T from the I/O output
 #   registers, sampled by the SDRAM at the DRAM_CLK edge T + tCK - x
 #   (default single cycle relation, setup tCK - x, hold -x).
@@ -50,8 +52,9 @@
 # measured or derived trace skew of one group can be entered on its own;
 # today all groups use the same values.
 #
-# Board calibration (E3.5-F sweep, memtest of the boot ROM, 3 runs per
-# point, fully repeatable; phase mod tCK, -1000 = -9000 etc.):
+# Board calibration at 125 MHz (fallback build, DRAM_PHASE_PS = -6800;
+# E3.5-F sweep, memtest of the boot ROM, 3 runs per point, fully
+# repeatable; phase mod tCK, -1000 = -9000 etc.):
 #   DRAM_PHASE_PS  result
 #   -4200          FAIL  63 errors, write: DQ[31:16] take the next beat
 #   -4500 -4800 -5400 -6000 -6600 -7400
@@ -83,6 +86,24 @@
 # za_data captures tCK + x after the data edge (multicycle 2). They
 # would be one cycle off only for phases near the -9200 edge, where the
 # command is sampled one edge earlier (not used).
+#
+# 133.33 MHz (tCK = 7.5 ns, default since stage 5b, DRAM_PHASE_PS =
+# -6950), prediction from the 125 MHz sweep:
+# - the -4350 edge (write hold of 6F) is a hold relation, independent of
+#   tCK: it stays at x = 4.35 ns;
+# - the -9200 edge (command setup to the earlier DRAM_CLK edge, x - tCK
+#   = 1.2 ns) moves with tCK: x = 7.5 + 1.25 = 8.75 ns (-8750 = -1250);
+#   if it were the read hold instead it would stay at 9.2 ns.
+#   Predicted board window about [-4350 ... -8750], centre about -6550.
+# - the analysis (same model, dram_clk_board_extra unchanged) loses 0.5 ns
+#   on the write setup and on the read setup: it passes only for
+#   DRAM_PHASE_PS about -6800 ... -7100 (read setup of DQ[31:16] and
+#   write setup of DQ[15:0] about 0 at the ends), balanced at about -6950
+#   (+/-0.15 ns), 0.4 ns later than the predicted board centre.
+# - board result (E5b.0 sweep, rev102 at -6950 boots Linux): PASS from
+#   about -4300 (+/-300) to beyond -8800, i.e. the lower edge as
+#   predicted and -6950 well inside the window; dram_clk_board_extra is
+#   kept at 2.6 ns.
 
 set sdram_tac   5.5
 set sdram_toh   2.5

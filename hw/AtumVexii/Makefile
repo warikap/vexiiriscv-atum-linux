@@ -19,12 +19,26 @@
 # Build settings (command line or environment; a change regenerates the
 # Platform Designer system through the content stamp sys_config.txt):
 #   SYS_HZ         system clock in Hz (IOPLL outclk0, clock_rate of the
-#                  SDRAM controller and the UART), default 125000000
+#                  SDRAM controller and the UART), default 133333333
 #   DRAM_PHASE_PS  phase of the DRAM_CLK PLL output against the system
-#                  clock in ps (negative: DRAM_CLK earlier), see
-#                  src/constr/sdram.sdc for the derivation
+#                  clock in ps (negative: DRAM_CLK earlier), default -6950,
+#                  see src/constr/sdram.sdc for the derivation and the
+#                  board window
 #   BOOTROM_HEX    boot ROM image (Intel HEX, 32-bit words), copied into
-#                  the project directory as bootrom.hex
+#                  the project directory as bootrom.hex; the default
+#                  ../bootrom/bootrom.hex is built for 133.33 MHz
+#
+# 125 MHz fallback build (stage 5b: the default is 133.33 MHz since
+# rev103; own project directory, the boot ROM image for that clock from
+# 'make -C ../bootrom -f variants.mk hex125'):
+#   make PROJ_DIR=build/125 SYS_HZ=125000000 DRAM_PHASE_PS=-6800 \
+#        BOOTROM_HEX=../bootrom/bootrom-125.hex fpga
+# DRAM_CLK phase sweep at 133.33 MHz (one .sof per phase, see
+# scripts/phase_sweep.sh; the defaults apply):
+#   scripts/phase_sweep.sh rev/phase133 -4000 -4600 ...
+# and at 125 MHz:
+#   SYS_HZ=125000000 BOOTROM_HEX=../bootrom/bootrom-125.hex \
+#        scripts/phase_sweep.sh rev/phase -4000 -4600 ...
 #
 ###################################################################
 
@@ -39,8 +53,8 @@ FPGA_TOP = atum_vexii
 PROJ_DIR ?= $(FPGA_TOP)
 
 # system clock and DRAM_CLK phase
-SYS_HZ ?= 125000000
-DRAM_PHASE_PS ?= -6800
+SYS_HZ ?= 133333333
+DRAM_PHASE_PS ?= -6950
 
 # boot ROM image (built by ../bootrom) and its private copy read by synthesis
 BOOTROM_HEX ?= ../bootrom/bootrom.hex

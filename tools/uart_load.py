@@ -35,7 +35,8 @@ Protocol (see hw/bootrom/main.c), all words little-endian:
 
 Defaults: port $ATUM_UART, else the first /dev/serial/by-id/ entry of the
 Atum A3 Nano USB-Blaster III (FT2232H; see find_default_port), baud
-$ATUM_BAUD or 115200 (boot ROM: divisor 68 at 125 MHz).
+$ATUM_BAUD or 115200 (boot ROM: divisor 72 at 133.33 MHz (default), 68 at 125 MHz;
+the host side does not depend on the system clock).
 
 Input:
   ELF  one frame per PT_LOAD segment with file data (p_filesz bytes from
@@ -77,7 +78,7 @@ import zlib
 BYID_DIR = "/dev/serial/by-id"
 BYID_PATTERNS = ("USB-Blaster", "USB_Blaster", "Blaster_III", "FT2232",
                  "Atum")
-DEFAULT_BAUD = 115200       # must match UART_BAUD of the boot ROM (altera_16550_uart, divisor 68 at 125 MHz)
+DEFAULT_BAUD = 115200       # must match UART_BAUD of the boot ROM (altera_16550_uart, divisor 72 at 133.33 MHz (default), 68 at 125 MHz)
 
 MAGIC = 0x4C565242          # b"BRVL"
 SYNC_CMD = b"?"             # ROM reprints its prompt

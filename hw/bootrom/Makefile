@@ -27,8 +27,9 @@
 # new bootrom.hex/.mem in ONE commit, before the FPGA build.
 #
 # Options: MEMTEST_SIZE=<bytes> (default 1 MB, quick test at boot),
-#          CPU_HZ=<Hz> (default 125000000: the single system clock; later
-#          133333333 / 166666667, stage 5b),
+#          CPU_HZ=<Hz> (default 133333333: the single system clock; the
+#          125000000 fallback image is built by variants.mk, 'hex125';
+#          166666667 later, stage 5b),
 #          UART_BAUD=<bd> (default 115200; divisor = round(CPU_HZ / 16 /
 #          UART_BAUD): 68 at 125 MHz (-0.27 %), 72 at 133.33 MHz (+0.47 %),
 #          90 at 166.67 MHz (+0.47 %); 'make info' prints it),
@@ -56,7 +57,7 @@ ROM_WORDS := $(shell echo $$(($(ROM_BYTES) / 4)))
 ROM_IMAGE_MAX := 28672
 
 MEMTEST_SIZE    ?= 0x100000
-CPU_HZ          ?= 125000000
+CPU_HZ          ?= 133333333
 UART_BAUD       ?= 115200
 SRC_HASH_FILES   = $(sort $(wildcard *.c *.h *.S *.ld) Makefile \
                    $(filter-out %.pyc scripts/__pycache__,$(wildcard scripts/*)))

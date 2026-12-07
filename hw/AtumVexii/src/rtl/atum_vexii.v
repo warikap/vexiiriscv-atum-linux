@@ -6,10 +6,11 @@
 //   VexiiRiscv (vexii_axi), boot ROM (on-chip RAM with init file),
 //   16550 UART, PIO in/out, SDR SDRAM controller, Reset Release IP,
 //   DDIO output for DRAM_CLK. Pin names follow src/constr/pins.tcl.
-// - Single clock domain: sys_clk (IOPLL outclk0, SYS_HZ = 125 MHz) runs
-//   the whole SoC and the logic here. IOPLL outclk1 (same frequency,
-//   phase DRAM_PHASE_PS) clocks only the DDIO output register that
-//   forwards the SDRAM clock to the DRAM_CLK pin (see 'DRAM_CLK').
+// - Single clock domain: sys_clk (IOPLL outclk0, SYS_HZ = 133.33 MHz by
+//   default, 125 MHz fallback) runs the whole SoC and the logic here.
+//   IOPLL outclk1 (same frequency, phase DRAM_PHASE_PS) clocks only the
+//   DDIO output register that forwards the SDRAM clock to the DRAM_CLK
+//   pin (see 'DRAM_CLK').
 // - Reset (active low into the system reset bridge, asynchronous
 //   assertion, release synchronised to sys_clk inside the system; the
 //   vexii_axi wrapper synchronises it once more):
@@ -20,14 +21,14 @@
 //   logic below runs on sys_clk.
 // - Soft reset (Linux 'reboot' through OpenSBI syscon-reboot): a rising
 //   edge of PIO output bit 3 (pio_out @ 0x9401_0000, mask 0x8) starts a
-//   pulse of 2^16 sys_clk cycles (524 us at 125 MHz) that resets the
+//   pulse of 2^16 sys_clk cycles (492 us at 133.33 MHz) that resets the
 //   whole SoC (CPU, interconnect, SDRAM controller incl. its power-up
 //   sequence, peripherals). The PIO register itself is cleared by that
 //   reset; only a rising edge outside a running pulse starts one, so the
 //   clearing does not retrigger. The registers here have no reset
 //   (power-up value 0), so there is no pulse after configuration.
 // - LEDs (active low on the board): LED[0] on steadily while the IOPLL
-//   is not locked, blinking (heartbeat, ~1 Hz at 125 MHz) when the system
+//   is not locked, blinking (heartbeat, ~1 Hz) when the system
 //   clock runs; LED[3:1] = PIO output bits [2:0] (1 = LED on).
 // - Inputs: SW[1:0] and KEY[1] (asynchronous) pass 2-FF synchronisers
 //   to PIO input bits {KEY[1], SW[1:0]} (KEY[1] reads 0 when pressed).

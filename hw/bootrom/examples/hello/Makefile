@@ -12,7 +12,7 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 
 ROM     := ../..
 BUILD   := build
-CPU_HZ  ?= 125000000
+CPU_HZ  ?= 133333333
 UART_BAUD ?= 115200
 
 ARCH_FLAGS := -march=rv32ima_zicsr_zifencei -mabi=ilp32

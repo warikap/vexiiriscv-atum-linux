@@ -24,10 +24,11 @@
 #   python3 tools/uart_load.py --term sw/opensbi/build/fw_payload.bin
 #
 # Options:
-#   SYS_HZ=125000000         system clock in Hz (IOPLL outclk0): CLINT
+#   SYS_HZ=133333333         system clock in Hz (IOPLL outclk0): CLINT
 #                            timebase, CPU clock and UART input clock; the
 #                            same value as SYS_HZ of hw/AtumVexii and
-#                            CPU_HZ of hw/bootrom (stage 5b: 133333333,
+#                            CPU_HZ of hw/bootrom (default 133333333;
+#                            125000000 for the fallback bitstream; later
 #                            166666667)
 #   PAYLOAD_TIMER_US=10000   timer test period in microseconds (simulation:
 #                            e.g. 1000 or 200 to save cycles)
@@ -73,7 +74,7 @@ DTC            ?= dtc
 ISA            := rv32ima_zicsr_zifencei
 ABI            := ilp32
 # System clock: CLINT mtime runs on it, so the timebase equals SYS_HZ
-SYS_HZ         ?= 125000000
+SYS_HZ         ?= 133333333
 TIMEBASE_HZ    := $(SYS_HZ)
 
 # Image layout

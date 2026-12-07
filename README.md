@@ -1,20 +1,14 @@
-# vexiiriscv-atum-linux: stage 1-5 snapshot
+# vexiiriscv-atum-linux: stage 5b snapshot
 
 Linux-capable VexiiRiscv SoC on the Terasic Atum A3 Nano (Altera Agilex 3),
-built in stages. This commit is the state after **stage 1-5: VexiiRiscv SoC
-in Platform Designer, boot ROM, OpenSBI and Linux 6.6 at 125 MHz**.
+built in stages. This commit is the state after **stage 5b: 133.33 MHz
+system clock with a 125 MHz fallback build**.
 
-Shared Quartus Prime Pro batch flow (hw/common/quartus.mk) with a blinky
-example; VexiiRiscv RV32IMA + S/U + Sv32 generated with SocGen at a pinned
-SHA and wrapped as a Platform Designer component; the SoC as a qsys-script
-(IOPLL, SDR SDRAM controller with two local output enable patches,
-altera_16550_uart, PIO, on-chip boot memory, Reset Release), top level with
-the forwarded DRAM_CLK and SDRAM I/O timing constraints for one 125 MHz
-clock domain; boot ROM with UART loader and SDRAM test; Verilator models of
-the SoC and of the SDRAM controller with an SDRAM timing monitor; upstream
-OpenSBI 1.4 and the device tree; Yocto scarthgap layer meta-atum-vexii and
-kas configuration for Linux 6.6 with a BusyBox initramfs; console 115200
-baud, no network.
+The whole SoC moves to 133.33 MHz (50 MHz * 8 / 3) with a DRAM_CLK phase of
+-6950 ps, the clock being one make variable for the bitstream (SYS_HZ), the
+boot ROM, OpenSBI and Yocto (ATUM_SYS_HZ); the 125 MHz build stays
+available as a fallback (bootrom-125 image, kas overlay sys-hz-125.yml, own
+project directory); DRAM_CLK phase sweep script and timing group reports.
 
 The complete documentation (README.md with build, flash and boot
 instructions, RESULTS.md) is in the latest commit of this repository.

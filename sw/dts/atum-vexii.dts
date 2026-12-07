@@ -3,16 +3,18 @@
  * Terasic Atum A3 Nano (Agilex 3, A3CZ135BB18AE7S) + VexiiRiscv
  * (RV32IMA + Zicsr + Zifencei, M/S/U, Sv32 MMU, no PMP, no Sstc), single
  * hart, one clock domain: CPU, buses, SDR SDRAM controller and peripherals
- * all run on the IOPLL system clock SYS_HZ (125 MHz in v1).
+ * all run on the IOPLL system clock SYS_HZ (133.33 MHz by default,
+ * 125 MHz fallback).
  *
  * Shared by the standalone OpenSBI build (sw/opensbi, built into
  * fw_payload as FW_FDT_PATH) and by Yocto (Linux 6.6, ttyS0).
  *
  * System clock: every value that equals the system clock carries the
  * marker comment SYS_HZ. sw/opensbi/Makefile rewrites exactly these
- * values from its SYS_HZ variable (default 125000000) before running dtc,
- * so a 133.33 / 166.67 MHz build (see README.md) changes one make
- * variable. Keep this file at 125000000 (the v1 clock) and the marker
+ * values from its SYS_HZ variable (default 133333333) before running dtc,
+ * so a 125 / 166.67 MHz build (see README.md) changes one make
+ * variable (Yocto: ATUM_SYS_HZ). Keep this file at 133333333 (the default
+ * clock) and the marker
  * format (value in angle brackets, semicolon, then the SYS_HZ comment)
  * on one line.
  *
@@ -68,7 +70,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		/* CLINT mtime increments once per system clock cycle */
-		timebase-frequency = <125000000>; /* SYS_HZ */
+		timebase-frequency = <133333333>; /* SYS_HZ */
 
 		cpu0: cpu@0 {
 			device_type = "cpu";
@@ -85,7 +87,7 @@
 			riscv,isa-extensions = "i", "m", "a", "zicntr", "zicsr",
 					       "zifencei";
 			mmu-type = "riscv,sv32";
-			clock-frequency = <125000000>; /* SYS_HZ */
+			clock-frequency = <133333333>; /* SYS_HZ */
 
 			cpu0_intc: interrupt-controller {
 				#address-cells = <0>;
@@ -158,7 +160,8 @@
 		 *     interrupt through AFR/TX_LOW);
 		 *   - OpenSBI (fdt_serial_uart8250) and the Linux earlycon
 		 *     match "ns16550a".
-		 * Divisor 68 at 125 MHz: 114 890 bd (-0.27 %). Level interrupt,
+		 * Divisor 72 at 133.33 MHz: 115 741 bd (+0.47 %); 68 at
+		 * 125 MHz: 114 890 bd (-0.27 %). Level interrupt,
 		 * Platform Designer IRQ 0 = PLIC source 1.
 		 */
 		uart0: serial@92000000 {
@@ -166,7 +169,7 @@
 			reg = <0x92000000 0x200>;
 			reg-shift = <2>;
 			reg-io-width = <4>;
-			clock-frequency = <125000000>; /* SYS_HZ */
+			clock-frequency = <133333333>; /* SYS_HZ */
 			current-speed = <115200>;
 			fifo-size = <32>;
 			interrupt-parent = <&plic>;
