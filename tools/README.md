@@ -32,9 +32,9 @@ from `0x00200000`, boot image from `0x00400000` (12 MB available). The ROM
 talks to the SDM through the Mailbox Client IP at `0x9600_0000`
 (`hw/bootrom/mbox.{h,c}`): `QSPI_OPEN` (0x32), `QSPI_SET_CS` (0x34, arg 0),
 `QSPI_READ` (0x3A, byte offset + word count, 1024 words per command by
-default, `QSPI_CHUNK_WORDS`, 256 after a failed first large read),
-`QSPI_CLOSE` (0x33). Each command has a 2 s
-timeout; `QSPI_CLOSE` is always sent once `QSPI_OPEN` was. Every error
+default, `QSPI_CHUNK_WORDS`; once 256 words per command when the first
+large read fails), `QSPI_CLOSE` (0x33). Each command has a 2 s timeout;
+`QSPI_CLOSE` is always sent once `QSPI_OPEN` was. Every error
 (no mailbox, SDM error code, timeout, bad magic or crc) is printed and the
 ROM falls back to the UART loader.
 

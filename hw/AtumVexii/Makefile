@@ -81,15 +81,17 @@ BOOTROM_COPY = $(PROJ_DIR)/bootrom.hex
 SYN_FILES = src/rtl/atum_vexii.v $(BOOTROM_COPY)
 SDC_FILES = src/constr/timing.sdc src/constr/sdram.sdc
 PIN_TCL = src/constr/pins.tcl
-QSF_EXTRA = src/constr/settings.tcl src/constr/sdram_io.tcl
+# device settings (the SDRAM controller ../ip/sdr_ctrl places its I/O
+# registers through synthesis attributes)
+QSF_EXTRA = src/constr/settings.tcl
 
 # Platform Designer system
 QSYS_TCL = src/qsys/system.tcl
 QSYS_NAME = atum_soc
-IP_SEARCH_PATHS = ../ip/vexii ../ip/altera_avalon_new_sdram_controller
+IP_SEARCH_PATHS = ../ip/vexii ../ip/sdr_ctrl
 SYS_CONFIG = $(PROJ_DIR)/sys_config.txt
 QSYS_DEPS = $(wildcard ../ip/vexii/rtl/*.v ../ip/vexii/src/*.v) \
-	$(wildcard ../ip/altera_avalon_new_sdram_controller/*.pm ../ip/altera_avalon_new_sdram_controller/*.pl) \
+	../ip/sdr_ctrl/sdr_ctrl.v ../ip/sdr_ctrl/sdr_ctrl_hw.tcl \
 	$(SYS_CONFIG)
 
 # settings read by src/qsys/system.tcl (Tcl globals, see QSYS_VARS in

@@ -13,7 +13,11 @@ zero-delay simulation:
   - the Reset Release IP 'rr' (ninit_done);
   - the DRAM_CLK DDIO output 'dram_clk_out' (the SDRAM model runs on the
     system clock, DRAM_CLK phase not modelled);
-  - the final 'puts' that prints the PLL settings.
+  - the final 'puts' that prints the PLL settings;
+  - (E10.5) the SDM mailbox client 'mbox' (intel_mailbox_client, E6) with
+    its connections: its simulation model needs the SDM and
+    altera_std_synchronizer_bundle, neither available to Verilator; the
+    boot ROM memtest (SW = 0) and OpenSBI do not access it.
 Every removed / replaced line is counted and checked.
 """
 import re
@@ -22,7 +26,7 @@ import sys
 src, dst = sys.argv[1:3]
 lines = open(src).read().split("\n")
 out = []
-removed = {"pll": 0, "rr": 0, "dram_clk_out": 0, "puts_pll": 0}
+removed = {"pll": 0, "rr": 0, "dram_clk_out": 0, "puts_pll": 0, "mbox": 0}
 replaced = 0
 skip_cont = False
 DROP_IF = [
@@ -45,6 +49,11 @@ for ln in lines:
                 "set_interface_property clk EXPORT_OF clk.in_clk"]
         replaced += 1
         continue
+    if not ln.lstrip().startswith("#") and (
+            re.match(r"^\s*(add_instance|set_instance_parameter_value)\s+mbox\b", ln) or
+            re.match(r"^\s*(add_connection|set_connection_parameter_value)\s+.*\bmbox\.", ln)):
+        removed["mbox"] += 1
+        continue
     m = None
     for rx, _ in DROP_IF:
         m = rx.match(ln)
@@ -56,15 +65,16 @@ for ln in lines:
               "rr" if name in ("rr", "ninit_done") else "dram_clk_out"
         removed[key] += 1
         continue
-    if re.search(r"\b(pll|rr|dram_clk_out)\.", ln) and not ln.lstrip().startswith("#"):
+    if re.search(r"\b(pll|rr|dram_clk_out|mbox)\.", ln) and not ln.lstrip().startswith("#"):
         sys.exit(f"gen_soc_tcl: unexpected reference left: {ln.strip()}")
     out.append(ln)
 
 if replaced != 1 or removed["pll"] == 0 or removed["rr"] == 0 or removed["dram_clk_out"] == 0 \
-        or removed["puts_pll"] != 1:
+        or removed["puts_pll"] != 1 or removed["mbox"] == 0:
     sys.exit(f"gen_soc_tcl: unexpected source ({replaced} replaced, removed {removed})")
 text = "\n".join(out)
-if "set_instance_parameter_value sdram refreshPeriod" not in text:
+if "add_instance sdram sdr_ctrl" not in text or \
+        "set_instance_parameter_value sdram CAS_LAT" not in text:
     sys.exit("gen_soc_tcl: sdram parameters not found")
 open(dst, "w").write(text)
 print(f"gen_soc_tcl: clock input replaced, removed {removed}")

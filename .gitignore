@@ -37,10 +37,3 @@ sw/*/upstream/
 # Python
 __pycache__/
 
-# Altera SDR SDRAM controller IP: Intel files, copied by the user from a
-# Quartus installation (see hw/ip/altera_avalon_new_sdram_controller/README.md);
-# they must not be redistributed, so they never go into this repository
-hw/ip/altera_avalon_new_sdram_controller/*
-!hw/ip/altera_avalon_new_sdram_controller/README.md
-!hw/ip/altera_avalon_new_sdram_controller/original.md5
-!hw/ip/altera_avalon_new_sdram_controller/apply_local_changes.py

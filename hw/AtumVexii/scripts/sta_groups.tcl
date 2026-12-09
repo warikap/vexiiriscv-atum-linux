@@ -22,13 +22,13 @@ for {set i 16} {$i < 32} {incr i} { lappend dqh "DRAM_DQ\[$i\]" }
 set dql [get_ports $dql]
 set dqh [get_ports $dqh]
 set dqm [get_ports {DRAM_DQM[*]}]
-set oe  [get_registers {u_soc|sdram|sdram|oe*}]
+set oe  [get_registers {u_soc|sdram|*u_core|oe_p*}]
 
 set groups [list \
   core      [list -from_clock $sys -to_clock $sys -from [get_registers *] -to [get_registers *]] \
   wr_cmd    [list -to_clock DRAM_CLK -to $cmd] \
-  wr_dql    [list -to_clock DRAM_CLK -to $dql -from [get_registers {*za_* *m_data* *m_dqm*}]] \
-  wr_dqh    [list -to_clock DRAM_CLK -to $dqh -from [get_registers {*za_* *m_data* *m_dqm*}]] \
+  wr_dql    [list -to_clock DRAM_CLK -to $dql -from [get_registers {u_soc|sdram|*u_core|dq_p*}]] \
+  wr_dqh    [list -to_clock DRAM_CLK -to $dqh -from [get_registers {u_soc|sdram|*u_core|dq_p*}]] \
   wr_dqm    [list -to_clock DRAM_CLK -to $dqm] \
   rd_dql    [list -from_clock DRAM_CLK -from $dql] \
   rd_dqh    [list -from_clock DRAM_CLK -from $dqh] \

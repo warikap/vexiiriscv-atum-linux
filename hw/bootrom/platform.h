@@ -17,7 +17,7 @@
 #define BOOTROM_BASE        0x00000000u
 #define BOOTROM_SIZE        (32u * 1024u)
 
-/* SDR SDRAM IS42VM32160G-6 (altera_avalon_new_sdram_controller) on mBus,
+/* SDR SDRAM IS42VM32160G-6 (own controller hw/ip/sdr_ctrl) on mBus,
  * cached by the write-back L1 D-cache */
 #define DDR_BASE            0x80000000u
 #define DDR_SIZE            (64u * 1024u * 1024u)

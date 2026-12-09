@@ -1,50 +1,53 @@
 ###################################################################
 #
-# E2.4: simulation of the SDR SDRAM controller
+# E2.4 / E10.8: simulation of the SDR SDRAM controller sdr_ctrl
+# (hw/ip/sdr_ctrl) in Platform Designer systems.
+# The controller alone on its Avalon slave is tested by hw/sim/sdrc.
 #
-#   e24       both tests below; exit code 0 = PASS
-#   e24-avl   (a) generated controller driven directly on Avalon s1
-#             (tb_avl.sv) + sdram_model.sv (IS42VM32160G-6 + timing
-#             monitor), SIM_MS of traffic (default 66 ms > tREF)
-#   e24-axi   (b) AXI4 master (vexii_axi m_axi_mem properties) through
-#             the generated PD interconnect (AXI NI, burst adapter) to
-#             the controller (tb_axi.sv) + sdram_model.sv; the M20K
-#             rdata FIFO uses the behavioural altera_syncram_dp.v
-#   e24-gen   only (re)generate the PD simulation model
+#   e24       = e24-axi; exit code 0 = PASS
+#   e24-axi   AXI4 master (vexii_axi m_axi_mem properties) through the
+#             generated PD interconnect (AXI NI, burst adapter, slave
+#             agent) to sdr_ctrl (tb_axi.sv) + sdram_model.sv
+#             (IS42VM32160G-6 + timing monitor), AXI_MS of traffic; the
+#             M20K FIFOs of the interconnect use the behavioural
+#             altera_syncram_dp.v
+#   e24-gen   only (re)generate the e24 PD simulation model
 #   e24-soc   the board PD system (hw/AtumVexii/src/qsys/system.tcl without
-#             IOPLL / Reset Release / DRAM_CLK DDIO, see soc/gen_soc_tcl.py)
-#             with VexiiRiscv, the boot ROM hw/bootrom/bootrom.mem and
-#             sdram_model.sv: runs the boot memtest (soc/tb_soc.sv)
+#             IOPLL / Reset Release / DRAM_CLK DDIO / SDM mailbox, see
+#             soc/gen_soc_tcl.py) with VexiiRiscv, the boot ROM
+#             hw/bootrom/<SOC_ROM>.mem and sdram_model.sv: runs the boot
+#             memtest (soc/tb_soc.sv)
 #   e24-soc-fault  diagnostic: e24-soc with the model fault injections
 #             +fault_rd_hi and +fault_wr_hi (DQ[31:16] one beat off),
 #             prints the memtest lines, always succeeds
+#   e24-soc-osbi  OpenSBI boot on the board PD system: stub ROM of
+#             hw/sim/tests/opensbi (make -C hw/sim opensbi-stub), OSBI_FW
+#             (default sw/opensbi fw_payload.bin) preloaded into the SDRAM
+#             model, runs to "SRST returned" of the test payload
+#             (soc/tb_soc.sv +osbi, "E24O RESULT: PASS"); SOC_OSBI_MAXCYC
 #   clean
 #
-# SDRAM_ORIG=1: controller generated from the original em_sdram_qsys.pm
-# of the repository HEAD (git show, without the local oe patches) in a
-# copy of the IP directory (build/sdram[...]-orig/, build/sdram-soc-orig/).
-#
-# Controller parameters: the 'sdram' lines of
-# hw/ip/sdram_test/pd_check.tcl, unchanged unless REFRESH_US is given
-# (variant: make e24 REFRESH_US=7.8, built in build/sdram-r<REFRESH_US>/).
+# Controller parameters of e24: the 'set_instance_parameter_value sdram'
+# lines after 'add_instance sdram sdr_ctrl' in the board system script
+# (sdram_params.tcl, extracted here), so e24 and the board use the same
+# controller settings.
 # The AXI issuing capabilities of axi_tb_port (read / write / combined)
 # are taken from m_axi_mem in hw/ip/vexii/vexii_axi_hw.tcl; the testbench
 # master uses the same limits (Verilator -G).
 # AXI_IC=<n>: experiment, read and combined issuing capability <n> instead
-# (build/sdram[-r..]-ic<n>/).
-# The system is generated with qsys-generate --simulation=VERILOG; the
+# (build/sdram-f<SYS_HZ>-ic<n>/).
+# The systems are generated with qsys-generate --simulation=VERILOG; the
 # sources are copied to vsrc/ by prep_sources.py (copy of
 # hw/sim/e12/prep_sources.py: removes the awlock/arlock concurrent
 # assertion of the AXI master NI, unsupported by Verilator 5.020).
 #
-# Variables: SIM_MS (avl run length, ms), AXI_MS (axi run length, ms),
-#            SEED,
+# Variables: AXI_MS (axi run length, ms), SEED,
 #            SYS_HZ (system clock in Hz; default: the default of
 #            hw/AtumVexii/src/qsys/system.tcl, 'env_or SYS_HZ <n>'): clock
-#            rate of the generated controller (e24.tcl clock bridge, the
-#            board system via qsys-script --cmd 'set ::SYS_HZ'), testbench
-#            clock period and sdram_model TCK_PS = round(1e12 / SYS_HZ);
-#            build directories get the suffix -f<SYS_HZ>.
+#            rate of the controller (e24.tcl clock bridge, the board system
+#            via qsys-script --cmd 'set ::SYS_HZ'), testbench clock period
+#            and sdram_model TCK_PS = round(1e12 / SYS_HZ); build
+#            directories get the suffix -f<SYS_HZ>.
 #            e24-soc boot ROM: bootrom-125.{hex,mem} for SYS_HZ=125000000,
 #            else bootrom.{hex,mem} (override: SOC_ROM=<name without
 #            extension in hw/bootrom>); the ROM banner must report CPU_HZ =
@@ -53,9 +56,6 @@
 ###################################################################
 
 REPO        := $(abspath $(CURDIR)/../../..)
-SDRAM_IP    := $(REPO)/hw/ip/altera_avalon_new_sdram_controller
-PD_CHECK    := $(REPO)/hw/ip/sdram_test/pd_check.tcl
-REFRESH_US  ?=
 BUILD_ROOT  := $(REPO)/hw/sim/build
 SOC_TCL     := $(REPO)/hw/AtumVexii/src/qsys/system.tcl
 SYS_HZ_DEF  := $(shell sed -nE 's/^set SYS_HZ +\[env_or SYS_HZ ([0-9]+)\].*/\1/p' $(SOC_TCL))
@@ -63,14 +63,15 @@ SYS_HZ      ?= $(SYS_HZ_DEF)
 TCK_PS      := $(shell awk 'BEGIN { printf "%d", 1e12 / $(SYS_HZ) + 0.5 }')
 SOC_ROM     ?= $(if $(filter 125000000,$(SYS_HZ)),bootrom-125,bootrom)
 AXI_IC      ?=
-SDRAM_ORIG  ?=
 VEXII_HW    := $(REPO)/hw/ip/vexii/vexii_axi_hw.tcl
 ic_prop      = $(shell sed -n 's/^set_interface_property m_axi_mem $(1)IssuingCapability \([0-9]*\)$$/\1/p' $(VEXII_HW))
 AXI_RD_IC   := $(or $(AXI_IC),$(call ic_prop,read))
 AXI_WR_IC   := $(call ic_prop,write)
 AXI_COMB_IC := $(or $(AXI_IC),$(call ic_prop,combined))
-BUILD       := $(BUILD_ROOT)/sdram-f$(SYS_HZ)$(if $(REFRESH_US),-r$(REFRESH_US))$(if $(AXI_IC),-ic$(AXI_IC))$(if $(SDRAM_ORIG),-orig)
-SOC_BUILD   := $(BUILD_ROOT)/sdram-soc-f$(SYS_HZ)$(if $(SDRAM_ORIG),-orig)
+BUILD       := $(BUILD_ROOT)/sdram-f$(SYS_HZ)$(if $(AXI_IC),-ic$(AXI_IC))
+SDRC_IP     := $(REPO)/hw/ip/sdr_ctrl
+SDRC_HW     := $(SDRC_IP)/sdr_ctrl_hw.tcl
+SOC_BUILD   := $(BUILD_ROOT)/sdram-soc-f$(SYS_HZ)
 BOOTROM     := $(REPO)/hw/bootrom
 VEXII_IP    := $(REPO)/hw/ip/vexii
 SOC_MAXCYC  ?= 60000000
@@ -79,25 +80,18 @@ QUARTUS_ROOTDIR ?= $(HOME)/altera_pro/26.3/quartus
 PD_BIN      := $(abspath $(QUARTUS_ROOTDIR)/../qsys/bin)
 PD_FAMILY   ?= Agilex 3
 PD_PART     ?= A3CZ135BB18AE7S
-# IP directory used for generation: the repository one, or (SDRAM_ORIG)
-# a copy with the HEAD em_sdram_qsys.pm, made by the ipsrc recipe below
-ipsrc        = $(if $(SDRAM_ORIG),$(1)/ipsrc/altera_avalon_new_sdram_controller,$(SDRAM_IP))
-PD_SEARCH   := $(BUILD)/axi_tb_port,$(call ipsrc,$(BUILD)),$$
-SOC_SEARCH  := $(VEXII_IP),$(call ipsrc,$(SOC_BUILD)),$$
-# make_ipsrc <build dir>
-define make_ipsrc
-	$(if $(SDRAM_ORIG),mkdir -p $(1)/ipsrc && rm -rf $(1)/ipsrc/altera_avalon_new_sdram_controller && \
-		cp -r $(SDRAM_IP) $(1)/ipsrc/ && \
-		git -C $(REPO) show HEAD:hw/ip/altera_avalon_new_sdram_controller/em_sdram_qsys.pm \
-			> $(1)/ipsrc/altera_avalon_new_sdram_controller/em_sdram_qsys.pm && \
-		! grep -q 'LOCAL PATCH' $(1)/ipsrc/altera_avalon_new_sdram_controller/em_sdram_qsys.pm)
-endef
+PD_SEARCH   := $(BUILD)/axi_tb_port,$(SDRC_IP),$$
+SOC_SEARCH  := $(VEXII_IP),$(SDRC_IP),$$
+# sdr_ctrl parameter lines of the board system (block after
+# 'add_instance sdram sdr_ctrl', up to the first line of another kind)
+SDRAM_PARAMS_AWK := '/^add_instance sdram sdr_ctrl *$$/ { on = 1; next } \
+	on && /^set_instance_parameter_value sdram / { print; next } \
+	on && !/^[ \t]*(\#.*)?$$/ { on = 0 }'
 
 VERILATOR   ?= verilator
 VFLAGS      := --binary --timing -j 0 -O2 --assert -Wno-fatal -Wno-lint -Wno-style \
                -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN -Wno-INITIALDLY -Wno-SYMRSVDWORD
 
-SIM_MS      ?= 66
 AXI_MS      ?= 66
 SEED        ?= 1
 
@@ -110,22 +104,20 @@ ifeq ($(filter-out 0,$(TCK_PS)),)
 $(error bad SYS_HZ=$(SYS_HZ))
 endif
 
-.PHONY: e24 e24-avl e24-axi e24-gen e24-soc e24-soc-fault clean
+.PHONY: e24 e24-axi e24-gen e24-soc e24-soc-fault e24-soc-osbi clean
 
-e24: e24-avl e24-axi
+e24: e24-axi
 
 e24-gen: $(STAMP)
 
-$(STAMP): e24.tcl prep_sources.py $(PD_CHECK) $(VEXII_HW) axi_tb_port/axi_tb_port_hw.tcl axi_tb_port/axi_tb_port.v \
-          $(wildcard $(SDRAM_IP)/*.tcl $(SDRAM_IP)/*.pm $(SDRAM_IP)/*.pl)
-	test -n "$(BUILD)" && rm -rf "$(BUILD)/ip" "$(BUILD)/e24" "$(BUILD)/vsrc" "$(BUILD)/avl" "$(BUILD)/axi"
+$(STAMP): e24.tcl prep_sources.py $(SOC_TCL) $(VEXII_HW) axi_tb_port/axi_tb_port_hw.tcl axi_tb_port/axi_tb_port.v \
+          $(SDRC_IP)/sdr_ctrl.v $(SDRC_HW)
+	test -n "$(BUILD)" && rm -rf "$(BUILD)/ip" "$(BUILD)/e24" "$(BUILD)/vsrc" "$(BUILD)/axi"
 	mkdir -p $(BUILD)
-	grep '^set_instance_parameter_value sdram ' $(PD_CHECK) > $(BUILD)/sdram_params.tcl
-	grep -q '^set_instance_parameter_value sdram refreshPeriod ' $(BUILD)/sdram_params.tcl
-	$(if $(REFRESH_US),sed -i 's/^\(set_instance_parameter_value sdram refreshPeriod\) .*/\1 $(REFRESH_US)/' $(BUILD)/sdram_params.tcl)
+	awk $(SDRAM_PARAMS_AWK) $(SOC_TCL) > $(BUILD)/sdram_params.tcl
+	grep -q '^set_instance_parameter_value sdram CAS_LAT ' $(BUILD)/sdram_params.tcl
 	sed 's/^\(set_instance_parameter_value clk EXPLICIT_CLOCK_RATE\) 125000000$$/\1 $(SYS_HZ)/' e24.tcl > $(BUILD)/e24.tcl
 	grep -q '^set_instance_parameter_value clk EXPLICIT_CLOCK_RATE $(SYS_HZ)$$' $(BUILD)/e24.tcl
-	$(call make_ipsrc,$(BUILD))
 	mkdir -p $(BUILD)/axi_tb_port
 	cp axi_tb_port/axi_tb_port_hw.tcl axi_tb_port/axi_tb_port.v $(BUILD)/axi_tb_port/
 	test -n "$(AXI_RD_IC)" -a -n "$(AXI_WR_IC)" -a -n "$(AXI_COMB_IC)"
@@ -145,28 +137,21 @@ $(STAMP): e24.tcl prep_sources.py $(PD_CHECK) $(VEXII_HW) axi_tb_port/axi_tb_por
 	@if grep -q 'Error' $(BUILD)/script.txt $(BUILD)/generate.txt; then \
 		grep 'Error' $(BUILD)/script.txt $(BUILD)/generate.txt; exit 1; fi
 	python3 $(CURDIR)/prep_sources.py $(BUILD) $(BUILD)/vsrc $(BUILD)/files.f
+	grep -q '/sdr_ctrl.v$$' $(BUILD)/files.f
 	@touch $@
 
-$(BUILD)/avl/Vtb_avl: $(STAMP) tb_avl.sv sdram_model.sv
-	mkdir -p $(BUILD)/avl
-	$(VERILATOR) $(VFLAGS) --top-module tb_avl -Mdir $(BUILD)/avl -o Vtb_avl -GTCK_PS=$(TCK_PS) \
-		+define+SDRAM_TOP=e24_sdram +define+SDRAM_CORE=sdram \
-		$(BUILD)/ip/e24/e24_sdram/altera_avalon_new_sdram_controller_*/sim/*.v \
-		$(BUILD)/ip/e24/e24_sdram/sim/e24_sdram.v \
-		$(CURDIR)/sdram_model.sv $(CURDIR)/tb_avl.sv \
-		> $(BUILD)/avl/verilator.txt 2>&1 || { tail -50 $(BUILD)/avl/verilator.txt; exit 1; }
+# declared maximumPendingReadTransactions of s1 for the e24 instance
+# (../scripts/sdrc_maxpend.py; 0 = form not recognised, check off);
+# expanded in the recipe, after sdram_params.tcl exists
+MAXPEND_DECL = $(shell python3 $(REPO)/hw/sim/scripts/sdrc_maxpend.py $(SDRC_HW) $(wildcard $(BUILD)/sdram_params.tcl))
 
 $(BUILD)/axi/Vtb_axi: $(STAMP) tb_axi.sv sdram_model.sv altera_syncram_dp.v
 	mkdir -p $(BUILD)/axi
 	$(VERILATOR) $(VFLAGS) --top-module tb_axi -Mdir $(BUILD)/axi -o Vtb_axi \
 		-GRD_IC=$(AXI_RD_IC) -GWR_IC=$(AXI_WR_IC) -GCOMB_IC=$(AXI_COMB_IC) -GTCK_PS=$(TCK_PS) \
+		-GMAXPEND_DECL=$(MAXPEND_DECL) \
 		$(CURDIR)/altera_syncram_dp.v -f $(BUILD)/files.f $(CURDIR)/sdram_model.sv $(CURDIR)/tb_axi.sv \
 		> $(BUILD)/axi/verilator.txt 2>&1 || { tail -50 $(BUILD)/axi/verilator.txt; exit 1; }
-
-e24-avl: $(BUILD)/avl/Vtb_avl
-	cd $(BUILD)/avl && ./Vtb_avl +sim_ms=$(SIM_MS) +seed=$(SEED) > sim.txt 2>&1; \
-		rc=$$?; cat sim.txt; test $$rc -eq 0
-	@grep -q '^E24A RESULT: PASS$$' $(BUILD)/avl/sim.txt
 
 e24-axi: $(BUILD)/axi/Vtb_axi
 	cd $(BUILD)/axi && ./Vtb_axi +sim_ms=$(AXI_MS) +seed=$(SEED) > sim.txt 2>&1; \
@@ -180,12 +165,11 @@ SOC_STAMP   := $(SOC_BUILD)/.generated
 
 $(SOC_STAMP): soc/gen_soc_tcl.py prep_sources.py $(SOC_TCL) $(VEXII_HW) $(BOOTROM)/$(SOC_ROM).hex \
               $(wildcard $(VEXII_IP)/src/*.v $(VEXII_IP)/rtl/*.v) \
-              $(wildcard $(SDRAM_IP)/*.tcl $(SDRAM_IP)/*.pm $(SDRAM_IP)/*.pl)
+              $(SDRC_IP)/sdr_ctrl.v $(SDRC_HW)
 	test -n "$(SOC_BUILD)" && rm -rf "$(SOC_BUILD)/ip" "$(SOC_BUILD)/atum_soc" "$(SOC_BUILD)/vsrc" "$(SOC_BUILD)/obj"
 	mkdir -p $(SOC_BUILD)
 	python3 soc/gen_soc_tcl.py $(SOC_TCL) $(SOC_BUILD)/atum_soc.tcl
 	cp $(BOOTROM)/$(SOC_ROM).hex $(SOC_BUILD)/bootrom.hex
-	$(call make_ipsrc,$(SOC_BUILD))
 	cd $(SOC_BUILD) && export QUARTUS_ROOTDIR=$(QUARTUS_ROOTDIR) \
 		PATH=$(QUARTUS_ROOTDIR)/bin:$(PD_BIN):$$PATH && \
 		$(PD_BIN)/qsys-script --cmd='set ::SYS_HZ {$(SYS_HZ)}; set ::BOOTROM_INIT {bootrom.hex}' \
@@ -198,6 +182,7 @@ $(SOC_STAMP): soc/gen_soc_tcl.py prep_sources.py $(SOC_TCL) $(VEXII_HW) $(BOOTRO
 		grep 'Error' $(SOC_BUILD)/script.txt $(SOC_BUILD)/generate.txt; exit 1; fi
 	grep -q '^atum_soc: SYS_HZ=$(SYS_HZ) ' $(SOC_BUILD)/script.txt
 	python3 $(CURDIR)/prep_sources.py $(SOC_BUILD) $(SOC_BUILD)/vsrc $(SOC_BUILD)/files.f
+	grep -q '/sdr_ctrl.v$$' $(SOC_BUILD)/files.f
 	@touch $@
 
 $(SOC_BUILD)/obj/Vtb_soc: $(SOC_STAMP) soc/tb_soc.sv soc/soc_mem_models.v sdram_model.sv
@@ -218,6 +203,25 @@ e24-soc-fault: $(SOC_BUILD)/obj/Vtb_soc
 	for f in fault_rd_hi fault_wr_hi; do \
 		(cd $(SOC_BUILD) && ./obj/Vtb_soc +rom=$(BOOTROM)/$(SOC_ROM).mem +maxcyc=$(SOC_MAXCYC) +$$f > sim-$$f.txt 2>&1); \
 		echo "== +$$f"; grep '^UART\|^E24S\|SDRAM monitor' $(SOC_BUILD)/sim-$$f.txt; done
+
+# OpenSBI boot on the board PD system (stub ROM + preloaded fw_payload)
+OSBI_FW         ?= $(REPO)/sw/opensbi/build/platform/generic/firmware/fw_payload.bin
+OSBI_STUB       := $(REPO)/hw/sim/build/prog/opensbi_stub.bin
+SOC_OSBI_MAXCYC ?= 40000000
+
+$(OSBI_STUB): $(REPO)/hw/sim/tests/opensbi/stub.S
+	$(MAKE) -C $(REPO)/hw/sim opensbi-stub
+
+$(SOC_BUILD)/opensbi_stub.mem: $(OSBI_STUB)
+	{ echo '@0'; od -An -v -tx4 -w4 $< | tr -d ' '; } > $@
+
+e24-soc-osbi: $(SOC_BUILD)/obj/Vtb_soc $(SOC_BUILD)/opensbi_stub.mem
+	test -f $(OSBI_FW)
+	cd $(SOC_BUILD) && ./obj/Vtb_soc +rom=$(SOC_BUILD)/opensbi_stub.mem +osbi +ddr_load=$(OSBI_FW) \
+		+maxcyc=$(SOC_OSBI_MAXCYC) > sim-osbi.txt 2>&1; \
+		rc=$$?; cat sim-osbi.txt; test $$rc -eq 0
+	@grep -q '^E24O RESULT: PASS$$' $(SOC_BUILD)/sim-osbi.txt
+	@echo "e24-soc-osbi: PASS (SYS_HZ=$(SYS_HZ), fw $(OSBI_FW))"
 
 clean:
 	test -n "$(BUILD_ROOT)" && rm -rf "$(BUILD_ROOT)/sdram" $(wildcard $(BUILD_ROOT)/sdram-*)

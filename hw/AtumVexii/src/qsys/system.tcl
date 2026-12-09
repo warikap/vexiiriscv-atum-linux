@@ -42,8 +42,11 @@
 #                                    reserved in the map), SDM mailbox
 #                                    (configuration QSPI flash access),
 #                                    PD IRQ 2 = PLIC source 3
-#   sdram     altera_avalon_new_sdram_controller, 64 MiB @ 0x8000_0000
-#                                    (mBus AXI4 -> Avalon)
+#   sdram     sdr_ctrl               SDR SDRAM controller
+#                                    (../../../ip/sdr_ctrl, bursts of up
+#                                    to 16 words), 64 MiB @ 0x8000_0000
+#                                    (mBus AXI4 -> Avalon), conduit
+#                                    'wire' exported as 'sdram'
 #   dram_clk_out altera_gpio         1-bit DDIO output for DRAM_CLK
 #------------------------------------------------------------------
 package require -exact qsys 26.3
@@ -281,31 +284,38 @@ set_connection_parameter_value cpu.irq/mbox.irq irqNumber 2
 #------------------------------------------------------------------
 # mBus (m_axi_mem): SDR SDRAM controller
 # ISSI IS42VM32160G-6 (x32, 8K rows x 512 columns x 4 banks), speed
-# grade -6 timings in ns (the IP converts them with the clock rate)
+# grade -6 timings
 #------------------------------------------------------------------
-add_instance sdram altera_avalon_new_sdram_controller
-set_instance_parameter_value sdram model custom
-set_instance_parameter_value sdram dataWidth 32
-set_instance_parameter_value sdram rowWidth 13
-set_instance_parameter_value sdram columnWidth 9
-set_instance_parameter_value sdram numberOfBanks 4
-set_instance_parameter_value sdram numberOfChipSelects 1
-set_instance_parameter_value sdram casLatency 3
-set_instance_parameter_value sdram TRCD 18.0
-set_instance_parameter_value sdram TRP 18.0
-set_instance_parameter_value sdram TRFC 80.0
-set_instance_parameter_value sdram TWR 15.0
-set_instance_parameter_value sdram TAC 5.5
-set_instance_parameter_value sdram TMRD 2
-# refresh period in us: 7.8 (not 7.8125) keeps the interval below 64 ms / 8K
-# after the IP rounds it to clock cycles
-set_instance_parameter_value sdram refreshPeriod 7.8
-set_instance_parameter_value sdram powerUpDelay 100.0
-set_instance_parameter_value sdram initRefreshCommands 2
-set_instance_parameter_value sdram initNOPDelay 0.0
-set_instance_parameter_value sdram registerDataIn true
-set_instance_parameter_value sdram pinsSharedViaTriState false
-set_instance_parameter_value sdram generateSimulationModel false
+# sdr_ctrl: timings in ps (T_MRD in cycles), converted with CLK_HZ, which
+# the component takes from the clock rate of its clock input (SYS_HZ);
+# Avalon bursts of up to 16 words (BURST_W 5) match the 16-beat AXI
+# bursts of m_axi_mem
+add_instance sdram sdr_ctrl
+set_instance_parameter_value sdram CAS_LAT 3
+set_instance_parameter_value sdram DQ_W 32
+set_instance_parameter_value sdram ROW_W 13
+set_instance_parameter_value sdram COL_W 9
+set_instance_parameter_value sdram BANK_W 2
+set_instance_parameter_value sdram BURST_W 5
+set_instance_parameter_value sdram T_RCD_PS 18000
+set_instance_parameter_value sdram T_RP_PS 18000
+set_instance_parameter_value sdram T_RAS_PS 42000
+set_instance_parameter_value sdram T_RC_PS 60000
+set_instance_parameter_value sdram T_RRD_PS 12000
+set_instance_parameter_value sdram T_RFC_PS 80000
+set_instance_parameter_value sdram T_WR_PS 15000
+set_instance_parameter_value sdram T_MRD_CK 2
+set_instance_parameter_value sdram T_REFI_PS 7800000
+set_instance_parameter_value sdram T_INIT_PS 100000000
+set_instance_parameter_value sdram INIT_REFS 2
+set_instance_parameter_value sdram RD_IOREG 1
+# at most 8 read bursts in flight (the component default;
+# maximumPendingReadTransactions 8, slave agent response FIFO 9 entries,
+# read data FIFO 256 words, see sdr_ctrl.v 'Pending reads'): one word per
+# clock for read bursts of any length, also single-word ones. Today
+# m_axi_mem carries only 16-beat line refills, which would need 2; 8 is
+# kept for further masters with shorter bursts.
+set_instance_parameter_value sdram MAX_RD_BURSTS 8
 add_connection clk.out_clk sdram.clk
 add_connection rst.out_reset sdram.reset
 add_connection cpu.m_axi_mem sdram.s1

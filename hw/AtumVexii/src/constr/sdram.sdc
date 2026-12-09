@@ -1,5 +1,7 @@
 # SDR SDRAM interface timing: ISSI IS42VM32160G-6 (x32, 1.8-V LVCMOS),
-# altera_avalon_new_sdram_controller on sys_clk (IOPLL outclk0, 0 deg),
+# controller sdr_ctrl (../../../ip/sdr_ctrl/sdr_ctrl.v, header 'Pipeline
+# and I/O timing': every pin from an I/O cell register, read capture
+# register in the I/O cells at T + 4 tCK) on sys_clk (IOPLL outclk0, 0 deg),
 # DRAM_CLK forwarded through a DDIO output register clocked by IOPLL
 # outclk1 (same frequency, phase DRAM_PHASE_PS, see ../../Makefile).
 #
@@ -24,10 +26,10 @@
 # - Write / command: launched by sys_clk at T from the I/O output
 #   registers, sampled by the SDRAM at the DRAM_CLK edge T + tCK - x
 #   (default single cycle relation, setup tCK - x, hold -x).
-# - Read (CAS latency 3, registerDataIn): READ launched at T, sampled at
+# - Read (CAS latency 3, I/O input register): READ launched at T, sampled at
 #   T + tCK - x; the data of the edge E = T + 3 tCK - x is valid from
 #   E + tAC until E + tCK + tOH and is captured by the I/O input register
-#   za_data at T + 4 tCK, i.e. tCK + x after the launching DRAM_CLK edge:
+#   at T + 4 tCK, i.e. tCK + x after the launching DRAM_CLK edge:
 #   multicycle setup 2 below (the default hold edge is then x after the
 #   launch, the real one).
 # - The forwarded clock reaches the pin through the DDIO and the HVIO
@@ -54,7 +56,10 @@
 #
 # Board calibration at 125 MHz (fallback build, DRAM_PHASE_PS = -6800;
 # E3.5-F sweep, memtest of the boot ROM, 3 runs per point, fully
-# repeatable; phase mod tCK, -1000 = -9000 etc.):
+# repeatable; phase mod tCK, -1000 = -9000 etc.; measured with the
+# controller used before stage 10, which had the same pin registers and
+# the same capture cycle; the sdr_ctrl sweep at 133.33 MHz (E10.6) put
+# -6950 inside its window again):
 #   DRAM_PHASE_PS  result
 #   -4200          FAIL  63 errors, write: DQ[31:16] take the next beat
 #   -4500 -4800 -5400 -6000 -6600 -7400
@@ -68,7 +73,7 @@
 #   outputs, 0.35-0.55 ns before 6A/6B); the SDRAM samples them with the
 #   data of the next cycle.
 # - -9200 edge: hold of the commands; the SDRAM samples READ one
-#   DRAM_CLK edge earlier, the data return one cycle early and za_data
+#   DRAM_CLK edge earlier, the data return one cycle early and the capture register
 #   (fixed at T + 4 tCK) captures the next beat.
 # Both edges say that DRAM_CLK reaches the SDRAM later than the model
 # predicts, relative to the signals; the model cannot tell where this
@@ -83,7 +88,7 @@
 # themselves are not reproduced by a zero slack, only the centre.
 # At -6800 the relations above still hold: the SDRAM samples the
 # command at T + tCK - x = T + 1.2 ns (same edge as the analysis) and
-# za_data captures tCK + x after the data edge (multicycle 2). They
+# the capture register samples tCK + x after the data edge (multicycle 2). They
 # would be one cycle off only for phases near the -9200 edge, where the
 # command is sampled one edge earlier (not used).
 #
@@ -164,23 +169,29 @@ foreach {ports tmin tmax} [list \
 set_multicycle_path -from [get_clocks {DRAM_CLK}] -setup -end 2
 set_multicycle_path -from [get_clocks {DRAM_CLK}] -hold -end 0
 
-# DQ output enable ('oe', a core register, see sdram_io.tcl).
-# Setup: the controller (local patches E1.4-F in em_sdram_qsys.pm) raises oe
-# one cycle before the first WRITE after an ACTIVATE, keeps it high through
-# back-to-back writes and while the written row stays open, so the drivers have two cycles to turn on
-# (the HVIO output enable takes ~5.7 ns in the slow corner); a falling oe
-# has no setup requirement (nothing is sampled from DQ after it before the
-# next ACTIVATE). Hence multicycle setup 2. The hold check is cut:
-# - rising oe (start of a write): the edge before it samples no write data
-#   (a write never directly follows read data on the bus);
-# - falling oe (one cycle after the last write, m_data unchanged): the DQ
-#   driver turns off; the hold of the last write beat is then kept by the
-#   line itself (point-to-point, no termination, no pull resistor), the
-#   analysis without this exception showed the turn-off at most a few
-#   hundred ps inside the tH window in the fast corner.
-# Without the cut the fitter pads the oe route for hold.
-# The multicycle relies on both local patches of the controller (M_WAIT:
-# oe one cycle before the first WRITE after ACTIVATE; M_OPEN: oe kept on
-# while a row opened for writing waits for the next WRITE).
-set_multicycle_path -setup -end 2 -from [get_registers {u_soc|sdram|sdram|oe*}] -to [get_ports {DRAM_DQ[*]}]
-set_false_path -hold -from [get_registers {u_soc|sdram|sdram|oe*}] -to [get_ports {DRAM_DQ[*]}]
+# DQ output enable (sdr_ctrl.v, header 'Pipeline and I/O timing'): the
+# enable register oe_p sits in the I/O cells (FAST_OUTPUT_ENABLE_REGISTER,
+# duplicated per DQ pin, no clock enable).
+# Setup: it rises one cycle before the first WRITE on the pins and stays
+# high through consecutive writes: multicycle setup 2 (latch edge
+# k + 2 tCK - x for the launch edge k).
+# Hold: it falls two cycles after the last WRITE on the pins at the
+# earliest (last WRITE launched at k - 2 tCK, sampled by the SDRAM at
+# k - tCK - x). The hold check is therefore moved to that sampling edge,
+# two periods before the setup latch edge: -hold -end 2. A rising enable
+# has no earlier sampled DQ word to disturb (no write before it, read
+# data captured at least one cycle before, see 'DQ output enable /
+# read to write turnaround'). The path is analysed, not cut.
+# Known Design Assistant finding, intended: TMC-20020 (Low, "setup
+# multicycle equal to or less than hold multicycle") on this pair. The
+# rule assumes the usual hold multicycle = setup multicycle - 1; here the
+# hold edge is the real last sampling edge of the write data, one period
+# earlier than that (with -hold -end 1 the hold check would be one period
+# too late and fail by about 0.8 ns). -hold -start 2 is reported the
+# same way. A DESIGN_ASSISTANT_WAIVER_FILE with ::drc::add_waiver for
+# TMC-20020 (queries on Assignment / Location, with and without -stages)
+# did not waive it in the signoff run of quartus_sta 26.3, so the finding
+# is documented here instead.
+set sdrc_oe [get_registers {u_soc|sdram|*u_core|oe_p*}]
+set_multicycle_path -setup -end 2 -from $sdrc_oe -to [get_ports {DRAM_DQ[*]}]
+set_multicycle_path -hold  -end 2 -from $sdrc_oe -to [get_ports {DRAM_DQ[*]}]

@@ -50,7 +50,7 @@ set scopes [list \
   vexii_axi       [list u_soc|cpu|cpu] \
       "whole vexii_axi wrapper: SocGen netlist VexiiAtum (core + CLINT + PLIC + bus bridges)" \
   sdram           [list u_soc|sdram] \
-      "SDR SDRAM controller (altera_avalon_new_sdram_controller)" \
+      "SDR SDRAM controller (sdr_ctrl: core u_core + Avalon wrapper)" \
   mailbox         [list u_soc|mbox auto_fab_0] \
       "SDM mailbox client + auto SLD/SDM fabric (auto_fab_0)" \
   interconnect    [list u_soc|mm_interconnect_0 u_soc|mm_interconnect_1] \

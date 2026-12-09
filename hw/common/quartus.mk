@@ -351,13 +351,15 @@ $(SOF_FILE): $(FIT_STAMP)
 	@test -f $@ || { echo "ERROR: $@ not written"; exit 1; }
 	touch $@
 
-# release: a .sof that passed timing analysis is copied to rev/ under the next free
-# revision number, with an md5 file next to it
+# release: a .sof that passed timing analysis is copied to rev/ under the revision
+# number after the highest one in rev/ (any file <top>_rev<N>.* or <top>_rev<N>_*,
+# 100 for the first), with an md5 file next to it; numbers of deleted older
+# revisions are not reused
 $(REV_STAMP): $(SOF_FILE) $(STA_STAMP)
 	mkdir -p $(REV_DIR)
-	EXT=sof; COUNT=100; \
-	while [ -e $(REV_DIR)/$(FPGA_TOP)_rev$$COUNT.$$EXT ]; \
-	do COUNT=$$((COUNT+1)); done; \
+	EXT=sof; \
+	LAST=$$(ls $(REV_DIR) | sed -n 's/^$(FPGA_TOP)_rev\([0-9][0-9]*\)[._].*/\1/p' | sort -n | tail -n 1); \
+	COUNT=$$(( $${LAST:-99} + 1 )); \
 	cp $(SOF_FILE) $(REV_DIR)/$(FPGA_TOP)_rev$$COUNT.$$EXT; \
 	( cd $(REV_DIR) && md5sum $(FPGA_TOP)_rev$$COUNT.$$EXT > $(FPGA_TOP)_rev$$COUNT.$$EXT.md5 ); \
 	echo "Output: $(REV_DIR)/$(FPGA_TOP)_rev$$COUNT.$$EXT"; \

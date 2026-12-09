@@ -2,15 +2,16 @@
 # e24 - Platform Designer simulation system for E2.4 (run by
 # hw/sim/sdram/Makefile with qsys-script inside the build directory)
 #
-#   clk    altera_clock_bridge  125 MHz (clock_rate for the SDRAM IP)
+#   clk    altera_clock_bridge  125 MHz (clock_rate of the controller,
+#                               replaced with SYS_HZ by the Makefile)
 #   rst    altera_reset_bridge  active-low exported reset
 #   axi    axi_tb_port          AXI4 master with the m_axi_mem
 #                               properties of vexii_axi; conduit 'tb'
 #                               exported for the testbench
-#   sdram  altera_avalon_new_sdram_controller, s1 64 MiB @ 0x8000_0000;
-#          all 'sdram' parameters are taken verbatim from
-#          hw/ip/sdram_test/pd_check.tcl (sdram_params.tcl, extracted by
-#          the Makefile; optionally with refreshPeriod overridden)
+#   sdram  sdr_ctrl (hw/ip/sdr_ctrl), s1 64 MiB @ 0x8000_0000; all
+#          'sdram' parameters are taken verbatim from the board system
+#          hw/AtumVexii/src/qsys/system.tcl (sdram_params.tcl, extracted
+#          by the Makefile)
 #------------------------------------------------------------------
 package require -exact qsys 26.3
 
@@ -38,7 +39,7 @@ add_connection rst.out_reset axi.reset
 add_interface tb conduit end
 set_interface_property tb EXPORT_OF axi.tb
 
-add_instance sdram altera_avalon_new_sdram_controller
+add_instance sdram sdr_ctrl
 source sdram_params.tcl
 add_connection clk.out_clk sdram.clk
 add_connection rst.out_reset sdram.reset

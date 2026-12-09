@@ -1,6 +1,6 @@
 // E2.4 testbench (b): AXI4 master -> generated Platform Designer
 // interconnect (AXI master NI, router, burst adapter, slave agent with
-// rsp / rdata FIFOs) -> SDRAM controller s1 -> sdram_model. System e24
+// rsp / rdata FIFOs) -> sdr_ctrl s1 (Avalon bursts) -> sdram_model. System e24
 // (hw/sim/sdram/e24.tcl): the AXI master port axi_tb_port has the
 // m_axi_mem interface properties of vexii_axi (ID 4, issuing capabilities
 // taken from hw/ip/vexii/vexii_axi_hw.tcl by the Makefile: parameters
@@ -20,8 +20,9 @@
 //     write is issued)
 // Checks: R data against the shadow (and the model fill pattern for never
 // written bytes), RLAST position, RID / BID belong to a transaction in
-// flight, RESP OKAY, beat counts; outstanding reads at s1 <= 7 (slave
-// declaration); sdram_model timing monitor.
+// flight, RESP OKAY, beat counts; outstanding read bursts at s1 <=
+// MAXPEND_DECL (declared maximumPendingReadTransactions of sdr_ctrl, from
+// the Makefile; 0 = no check); sdram_model timing monitor.
 // Measurements (directed phase, no backpressure): 64-byte line read
 // latency AR handshake -> first / last R beat after idle, 4 lines back to
 // back (4 outstanding), write line then read line.
@@ -33,7 +34,8 @@ module tb_axi #(
     parameter int RD_IC = 4,
     parameter int WR_IC = 4,
     parameter int COMB_IC = 4,
-    parameter int TCK_PS = 8000         // clock period in ps (Makefile -G, from SYS_HZ)
+    parameter int TCK_PS = 8000,        // clock period in ps (Makefile -G, from SYS_HZ)
+    parameter int MAXPEND_DECL = 0      // declared maximumPendingReadTransactions of s1 (0 = no check)
 );
     localparam [31:0] BASE = 32'h8000_0000;
 
@@ -73,7 +75,7 @@ module tb_axi #(
     sdram_model #(.TCK_PS(TCK_PS)) u_mem (
         .clk(clk), .pwr_ok(rst_n), .cke(zs_cke), .cs_n(zs_cs_n), .ras_n(zs_ras_n),
         .cas_n(zs_cas_n), .we_n(zs_we_n), .ba(zs_ba), .a(zs_addr), .dqm(zs_dqm),
-        .dq(zs_dq), .ctl_oe(dut.sdram.sdram.oe)
+        .dq(zs_dq), .ctl_oe(dut.sdram.sdram.dq_oe)
     );
 
     // ------------------------------------------------------------------
@@ -83,7 +85,7 @@ module tb_axi #(
     bit [3:0]  rval [int];
 
     function automatic bit [31:0] fill(bit [23:0] wa);
-        return {8'hA5, wa[23], wa[9], wa[22:10], wa[8:0]} ^ 32'h1234_5678;
+        return {8'hA5, wa[10:9], wa[23:11], wa[8:0]} ^ 32'h1234_5678;   // model key {bank, row, col} of sdr_ctrl {row, bank, col}
     endfunction
 
     function automatic bit [31:0] expect_word(bit [23:0] wa);
@@ -151,8 +153,9 @@ module tb_axi #(
     longint b2b_t0 [2] = '{-1, -1}, b2b_min [2] = '{1 << 30, 1 << 30}, b2b_max [2] = '{0, 0},
             b2b_n [2] = '{0, 0}, b2b_ref [2] = '{0, 0};
     int     b2b_inflight [2] = '{0, 0};
-    // s1 side
-    int     s1_pend = 0, s1_pend_max = 0;
+    // s1 side (sdr_ctrl_avalon ports): outstanding read words / bursts
+    int     s1_pend = 0, s1_pend_max = 0, s1_pend_b_max = 0;
+    int     s1_bq [$];                 // remaining words of the outstanding read bursts
     longint s1_rd = 0, s1_wr = 0;
 
     task automatic meas(input int tag, input longint first, input longint last);
@@ -256,18 +259,30 @@ module tb_axi #(
         cyc++;
         if (rst_n) begin
             // ---------------- s1 monitor ----------------
-            if (!dut.sdram.sdram.za_waitrequest && !dut.sdram.sdram.az_rd_n) begin s1_pend++; s1_rd++; end
-            if (!dut.sdram.sdram.za_waitrequest && !dut.sdram.sdram.az_wr_n) s1_wr++;
-            if (dut.sdram.sdram.za_valid) s1_pend--;
+            if (dut.sdram.sdram.avs_readdatavalid) begin
+                if (s1_bq.size() == 0) begin
+                    n_err++; $display("TB ERROR @%0t: s1 readdatavalid without a pending read", $time);
+                end else begin
+                    s1_bq[0]--;
+                    if (s1_bq[0] == 0) void'(s1_bq.pop_front());
+                end
+                s1_pend--;
+            end
+            if (!dut.sdram.sdram.avs_waitrequest && dut.sdram.sdram.avs_read) begin
+                int bc = dut.sdram.sdram.avs_burstcount;
+                s1_pend += bc; s1_rd += bc; s1_bq.push_back(bc);
+            end
+            if (!dut.sdram.sdram.avs_waitrequest && dut.sdram.sdram.avs_write) s1_wr++;
             if (s1_pend > s1_pend_max) s1_pend_max = s1_pend;
+            if (s1_bq.size() > s1_pend_b_max) s1_pend_b_max = s1_bq.size();
 
             // optional per-cycle trace of s1 (+trace=<first edge>,<count>)
             if (tr_n > 0 && cyc >= tr_t0 && cyc < tr_t0 + tr_n)
-                $display("TRACE %0d: ar %0b/%0b r %0b/%0b/%0b s1 rd_n %0b wr_n %0b wait %0b valid %0b a %06h cmd %0d",
+                $display("TRACE %0d: ar %0b/%0b r %0b/%0b/%0b s1 rd %0b wr %0b bc %0d wait %0b valid %0b a %06h cmd %0d",
                          cyc, arvalid, arready, rvalid, rready, rlast,
-                         dut.sdram.sdram.az_rd_n, dut.sdram.sdram.az_wr_n,
-                         dut.sdram.sdram.za_waitrequest, dut.sdram.sdram.za_valid,
-                         dut.sdram.sdram.az_addr, {zs_cs_n, zs_ras_n, zs_cas_n, zs_we_n});
+                         dut.sdram.sdram.avs_read, dut.sdram.sdram.avs_write, dut.sdram.sdram.avs_burstcount,
+                         dut.sdram.sdram.avs_waitrequest, dut.sdram.sdram.avs_readdatavalid,
+                         dut.sdram.sdram.avs_address, {zs_cs_n, zs_ras_n, zs_cas_n, zs_we_n});
 
             // ---------------- R ----------------
             if (rvalid && !rready) n_rstall++;
@@ -450,13 +465,20 @@ module tb_axi #(
         if (n_busy != 0) begin
             $display("TB ERROR: %0d transaction(s) never completed", n_busy); n_err++;
         end
-        $display("E24X traffic: %0d read / %0d write transactions, %0d R / %0d W beats; s1: %0d reads %0d writes",
+        $display("E24X traffic: %0d read / %0d write transactions, %0d R / %0d W beats; s1: %0d read words %0d write beats",
                  n_rtx, n_wtx, n_rbeats, n_wbeats, s1_rd, s1_wr);
         $display("E24X W beats with WSTRB = 0: %0d (s1 writes + these = %0d, W beats %0d)", n_wzero, s1_wr + n_wzero, n_wbeats);
         $display("E24X backpressure: %0d R beats stalled by rready=0, %0d B stalled by bready=0", n_rstall, n_bstall);
         $display("E24X master: issuing capability read %0d write %0d combined %0d; max in flight read %0d write %0d total %0d",
                  RD_IC, WR_IC, COMB_IC, max_rd_busy, max_wr_busy, max_busy);
-        $display("E24X s1: max outstanding reads %0d (slave declares 7)", s1_pend_max);
+        $display("E24X s1: max outstanding read bursts %0d (declared maximumPendingReadTransactions %0d), words %0d",
+                 s1_pend_b_max, MAXPEND_DECL, s1_pend_max);
+        if (s1_pend != 0 || s1_bq.size() != 0) begin
+            n_err++; $display("TB ERROR: %0d s1 read words never returned", s1_pend);
+        end
+        if (MAXPEND_DECL > 0 && s1_pend_b_max > MAXPEND_DECL) begin
+            n_err++; $display("TB ERROR: %0d outstanding read bursts at s1 > declared %0d", s1_pend_b_max, MAXPEND_DECL);
+        end
         $display("E24X latency from the AR/AW handshake edge (1 clk = %0.3f ns, rready = 1):", TCK_PS / 1000.0);
         $display("%s", mline(T_IDLE_LINE,   "line read (16 beats) after idle"));
         $display("%s", mline(T_B2B_LINE,    "line read, 4 lines back to back"));
@@ -468,8 +490,16 @@ module tb_axi #(
                 $display("E24X %0d lines (%0d B) back to back: first AR -> last RLAST %0d..%0d clk (%0d groups, %0.1f MB/s at the best)",
                          4 << g, 256 << g, b2b_min[g], b2b_max[g], b2b_n[g], (256.0 * (1 << g)) * (1.0e6 / TCK_PS) / b2b_min[g]);
         u_mem.report();
-        cov_ok = u_mem.coverage_ok();
-        if (n_err == 0 && u_mem.errors == 0 && cov_ok && s1_pend_max <= 7) begin
+        // coverage as in hw/sim/sdrc/tb_sdrc.sv: WRITE after ACT and from an
+        // open row, R->W / W->R in the same and another row, one complete
+        // 8192-REF window (sdram_model coverage_ok() also requires
+        // n_wr_other == 0, a property of the previous controller's command
+        // pattern, not a requirement of the SDRAM)
+        cov_ok = u_mem.n_wr_after_act > 0 && u_mem.n_wr_from_open > 0 &&
+                 u_mem.n_r2w_same > 0 && u_mem.n_r2w_diff > 0 && u_mem.n_w2r_same > 0 &&
+                 u_mem.n_w2r_diff > 0 && u_mem.ref_win_checks > 0;
+        $display("E24X coverage: %s", cov_ok ? string'("OK") : string'("MISSING (see the SDRAM counters above)"));
+        if (n_err == 0 && u_mem.errors == 0 && cov_ok) begin
             $display("E24X RESULT: PASS");
             $finish;
         end else begin

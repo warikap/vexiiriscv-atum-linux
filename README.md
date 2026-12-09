@@ -11,6 +11,11 @@ Designer:
   SHA and wrapped as a Platform Designer component. Same core options as
   the Arty A7-35 project [vexiiriscv-arty-linux](https://github.com/warikap/vexiiriscv-arty-linux): 2-way 8 KiB L1 caches,
   BTB + gshare + RAS, 1.437 DMIPS/MHz and 2.862 CoreMark/MHz on the board.
+- **Own SDR SDRAM controller:** [`sdr_ctrl`](hw/ip/sdr_ctrl/sdr_ctrl.v),
+  one portable Verilog-2001 file without vendor primitives (command
+  engine with an open row per bank and an Avalon-MM slave with pipelined
+  linear bursts of up to 16 words), packaged as a Platform Designer
+  component.
 - **One clock domain:** the CPU, the buses, the SDR SDRAM controller and
   the peripherals all run on one IOPLL clock of **133.33 MHz**
   (50 MHz * 8 / 3); a second IOPLL output of the same frequency, phase
@@ -47,7 +52,7 @@ performance with other soft cores and boards is in
   | VexiiRiscv (vexii_axi)               |-----> PD interconnect (AXI4 -> Avalon)
   |  RV32IMA S/U Sv32, L1 I$/D$ 8 KiB    |         |
   |  CLINT 0xF001_0000, PLIC 0xF0C0_0000 |       SDR SDRAM controller
-  +--------------------------------------+       (altera_avalon_new_sdram_controller)
+  +--------------------------------------+       (sdr_ctrl, Avalon-MM, bursts <= 16)
                   | AXI4-Lite (pBus)               |
                   |                              IS42VM32160G-6, 64 MB, x32
          PD interconnect (Avalon)
@@ -93,11 +98,6 @@ loader. The boot image format is described in `tools/README.md`.
   for the `A3CZ135BB18AE7S`). The Makefiles look for it in
   `$HOME/altera_pro/26.3/quartus`; set `QUARTUS_ROOTDIR` for another
   location.
-- The Altera SDR SDRAM controller IP, copied from an older Quartus Prime
-  release into `hw/ip/altera_avalon_new_sdram_controller/` and changed with
-  `apply_local_changes.py` there,
-  see [its README](hw/ip/altera_avalon_new_sdram_controller/README.md).
-  It is not part of this repository.
 - JDK 21 and sbt, only to regenerate the CPU netlist (`make -C hw/ip/vexii
   fetch gen`); the generated netlist is committed.
 - `riscv64-unknown-elf-gcc` (e.g. the Debian/Ubuntu package
@@ -227,17 +227,19 @@ boot ROM before every run (see `sw/bench/README.md`). Results in
 ```
 make -C hw/sim test          # boot ROM, UART loader, timer, PLIC, OpenSBI, reboot
 make -C hw/sim test-qspi     # QSPI boot through the mailbox model
-make -C hw/sim/sdram e24     # SDR SDRAM controller with a timing monitor
+make -C hw/sim/sdrc test     # sdr_ctrl with the SDRAM model at 133.33 and 166.67 MHz
 make -C hw/sim/sdram e24-soc # whole Platform Designer system with the boot ROM
+make -C hw/ip/sdr_ctrl lint  # lint of the controller (Verilator, iverilog)
 ```
 
 The SoC model (`hw/sim/tb/tb_soc.cpp`) runs the CPU netlist and wrapper
 in Verilator with C++ models of the boot memory, the 16550 UART, the PIOs,
-the SDRAM and the SDM mailbox with a flash. The SDRAM simulation uses the
-RTL that Platform Designer generates for the controller and the
-interconnect, a model of the IS42VM32160G-6 and a monitor of its datasheet
-timing; it needs Quartus and the SDRAM controller IP. The header of
-`hw/sim/Makefile` lists all tests.
+the SDRAM and the SDM mailbox with a flash. The SDRAM simulations use a
+model of the IS42VM32160G-6 with a monitor of its datasheet timing:
+`hw/sim/sdrc` drives `sdr_ctrl` directly through its Avalon-MM slave (no
+Quartus needed), `e24-soc` runs the RTL that Platform Designer generates
+for the whole system (needs Quartus). The header of `hw/sim/Makefile`
+lists all tests.
 
 ## Repository layout
 
@@ -245,11 +247,10 @@ timing; it needs Quartus and the SDRAM controller IP. The header of
 |---|---|
 | `hw/common/quartus.mk` | shared Quartus Prime Pro batch flow: project, qsys, syn, fit, sta, asm, fpga, program, jic, flash; `examples/blinky` |
 | `hw/ip/vexii/` | VexiiRiscv generation (`make fetch gen`, options in `gen.args`), committed netlist `rtl/VexiiAtum.v`, wrapper and Platform Designer component `vexii_axi_hw.tcl` |
-| `hw/ip/altera_avalon_new_sdram_controller/` | place of the SDRAM controller IP (not included): README, md5 sums, script that makes our two changes |
-| `hw/ip/sdram_test/` | Platform Designer test system and synthesis check of the SDRAM controller |
+| `hw/ip/sdr_ctrl/` | SDR SDRAM controller `sdr_ctrl.v` (operation, address mapping and I/O timing in its header), Platform Designer component `sdr_ctrl_hw.tcl`, lint, component check and out-of-context build (`make lint pd-check ooc`) |
 | `hw/AtumVexii/` | board project: Platform Designer system script, top level, pins, SDC, checks, phase sweep, resource reports |
 | `hw/bootrom/` | boot ROM: UART loader, QSPI boot through the SDM mailbox, SDRAM test |
-| `hw/sim/` | Verilator SoC model and tests, SDRAM controller simulation |
+| `hw/sim/` | Verilator SoC model and tests, SDRAM controller and system simulation (`sdrc/`, `sdram/`) |
 | `sw/opensbi/` | standalone OpenSBI build with an S-mode test payload, upstream patches |
 | `sw/dts/` | device tree of the SoC (used by both OpenSBI builds) |
 | `sw/bench/` | Dhrystone and CoreMark (benchmark HAL of riscv-softcore-bench) and the board runner |
@@ -297,11 +298,12 @@ The Platform Designer system instantiates Altera IP of Quartus Prime Pro
 GPIO, interconnect), licensed by Altera with Quartus; the generated
 system is not part of the repository.
 
-Not included, fetched at build time: VexiiRiscv, SpinalHDL, OpenSBI,
-Linux, poky/Yocto, BusyBox, Dhrystone, CoreMark, each under its own
-licence. Not included at all: the Altera SDR SDRAM controller IP; its
-directory holds only own files (README, md5 sums and
-`apply_local_changes.py`, which contains no code of the IP).
+The SDR SDRAM controller `hw/ip/sdr_ctrl/` is own code of this project,
+written from the SDRAM datasheet and the Avalon-MM specification; it is
+BSD-3-Clause like the rest, and its files carry the SPDX line and the
+copyright notice so that the controller can be reused on its own. Not included, fetched at build time: VexiiRiscv,
+SpinalHDL, OpenSBI, Linux, poky/Yocto, BusyBox, Dhrystone, CoreMark, each
+under its own licence.
 
 Board facts (pins, I/O standards, memory parts) were taken from the
 Terasic documentation of the Atum A3 Nano and written down in own files;
