@@ -9,8 +9,9 @@ The script only reads the compilation database and the stored fitter and
 Timing Analyzer reports of `PROJ_DIR` (no rebuild). The `design` column
 names the `rev/` copy with the same md5 as the current `.sof`.
 
-Current tables: rev107 (`0b8ad3ac...`), system clock 133.33 MHz
-(T = 7.5 ns), default compiler settings.
+Current tables: rev110 (`060946ec...`, own SDR SDRAM controller
+`sdr_ctrl` with `MAX_RD_BURSTS` 8), system clock 133.33 MHz (T = 7.5 ns),
+default compiler settings.
 
 ## resources.csv
 
@@ -21,7 +22,7 @@ One row per scope, numbers from the fitter (after placement):
 | `design` | whole design (top level) |
 | `core-in-context` | `u_soc\|cpu\|cpu\|u_core\|vexiis_0_logic_core`: the VexiiRiscv entity only, without CLINT, PLIC and the TileLink/AXI bridges of the SocGen netlist |
 | `vexii_axi` | `u_soc\|cpu\|cpu`: the whole wrapper with the SocGen netlist `VexiiAtum` (core + CLINT + PLIC + bridges) |
-| `sdram` | SDR SDRAM controller |
+| `sdram` | SDR SDRAM controller `sdr_ctrl` (`u_soc\|sdram`: command engine `u_core` + Avalon-MM wrapper) |
 | `mailbox` | SDM mailbox client `u_soc\|mbox` + the fabric added by Quartus (`auto_fab_0`: mailbox fabric, SDM bridge) |
 | `interconnect` | both Platform Designer interconnects |
 | `uart`, `bootrom` | 16550 UART, boot ROM |
@@ -73,4 +74,6 @@ top `VexiiAtum`), same part, `VIRTUAL_PIN ON` on all ports,
 `quartus_syn`, `quartus_fit`, `quartus_sta --mode=finalize`. Out-of-context
 numbers are not directly comparable with the in-context ones (no
 cross-boundary optimisation, virtual pins instead of the interconnect,
-different packing).
+different packing). The run was made with the netlist of rev107 (named
+in the `design` column); the netlist has not changed since, so the
+numbers also hold for rev110.

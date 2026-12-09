@@ -36,7 +36,7 @@ Designer:
 
 From power-on with `SW[0] = 1` to the login prompt takes about 7 s:
 the FPGA configures itself from the flash, the boot ROM loads the 5.8 MB
-image in 3.5 s, and Linux reaches the login prompt 3.1 s after the jump
+image in 3.5 s, and Linux reaches the login prompt 3.0 s after the jump
 to OpenSBI. Measured results (boot times, FPGA resources, timing,
 benchmarks) are in [RESULTS.md](RESULTS.md). The comparison of CPU
 performance with other soft cores and boards is in

@@ -18,24 +18,29 @@ comments and notes of this repository.
 | 6 | E6.0-E6.3 | rev105-rev106 | Mailbox Client, boot from the QSPI flash |
 | 6.4 | E6.4 | rev107 | 1024 words per flash read |
 | 8 | E8.x | rev107 | benchmarks, resource and timing reports |
-| 10 | E10.x | rev108-rev109 | own SDR SDRAM controller `sdr_ctrl` |
+| 10 | E10.x | rev108-rev110 | own SDR SDRAM controller `sdr_ctrl` (final bitstream rev110) |
+| 10.1 | E10.9 | rev110 | final results of rev110 in the documents (no design change) |
 
-## Final state (stage 10)
+## Final state (rev110)
 
-Stage 10 changes only the SDRAM controller; the values below are those
-of rev107 (stage 8) except where the controller makes a difference, see
+The final design is rev110: stage 10 with the own SDRAM controller
+`sdr_ctrl` (up to 8 read bursts in flight). All values below were
+measured on rev110; the comparison with the vendor SDRAM controller IP of
+the earlier stages is in
 [Own SDR SDRAM controller](#own-sdr-sdram-controller-stage-10).
 
 | Item | Value |
 |---|---|
 | System clock | 133.33 MHz (50 MHz * 8 / 3), one domain; DRAM_CLK phase -6950 ps |
 | Power-on (FPGA configuration from the flash) -> login prompt | about 7 s |
-| QSPI image load (5 781 400 B, 2 segments) | 3.53 s (1597 KB/s) |
+| QSPI image load (5 781 400 B, 2 segments) | 3.54 s (1596 KB/s) |
 | UART image load (5.8 MB, 921600 baud) | 63.7 s |
-| Jump to OpenSBI -> login prompt | 2.92 s (rev108; 3.1 s with the previous controller) |
+| Jump to OpenSBI -> login prompt | 2.96 s (3.11 s with the vendor SDRAM controller IP) |
+| Boot ROM command `f` -> login prompt | 6.52 s |
+| Boot ROM test of 64 MiB (command `m`) | 5 126 ms |
 | Dhrystone / CoreMark | 191.63 DMIPS (1.437 DMIPS/MHz), 381.66 CoreMark (2.862 CoreMark/MHz) |
-| FPGA resources | 8 120 ALM (18 % of 45 800), 10 072 ALUT, 13 328 FF, 45 M20K, 2 DSP |
-| Timing at 133.33 MHz (7.5 ns) | WNS +0.152 ns (SDRAM input paths), WHS +0.015 ns; restricted Fmax of the system clock 141.96 MHz; worst core path +0.713 ns (147.3 MHz) |
+| FPGA resources | 8 139 ALM (18 % of 45 800), 10 192 ALUT, 13 579 FF, 45 M20K, 2 DSP |
+| Timing at 133.33 MHz (7.5 ns) | WNS +0.134 ns (SDRAM input paths), WHS +0.019 ns; restricted Fmax of the system clock 139.02 MHz; worst core path +0.307 ns (139.0 MHz) |
 
 ## Boot times
 
@@ -46,17 +51,21 @@ of rev107 (stage 8) except where the controller makes a difference, see
 | 5.6 (rev104) | 133.33 MHz, 921600 baud | UART, 5.78 MB | 63.7 s | 3.0-3.1 s |
 | 6 (rev106) | 133.33 MHz, 921600 baud | QSPI, 256 words per read | 8.47 s (666 KB/s) | 3.11 s |
 | 6.4 (rev107) | 133.33 MHz, 921600 baud | QSPI, 1024 words per read | 3.53 s (1597 KB/s) | 3.11 s |
+| 10 (rev110) | 133.33 MHz, 921600 baud | QSPI, 1024 words per read | 3.54 s (1596 KB/s) | 2.96 s |
 
 - From the boot ROM command `f` to the login prompt: 11.6 s at stage 6,
-  about 6.7 s at stage 6.4. Power-on with `SW[0] = 1` to the login
-  prompt: about 7 s (stage 6.4, including the FPGA configuration).
+  about 6.7 s at stage 6.4, 6.52 s on rev110. Power-on with `SW[0] = 1`
+  to the login prompt: about 7 s (stage 6.4 and rev110, including the
+  FPGA configuration; on rev110 6.51 s from the first boot ROM line).
 - `ls -R /` (initramfs): 2.56 s at 125 MHz, 2.41 s at 133.33 MHz;
   `sleep 1` takes 1.03 s. Timer against the host: -3.5 ppm (125 MHz) and
   -9 ppm (133.33 MHz), within the measurement resolution.
 - Free memory after boot: about 57 MB of the 64 MB (OpenSBI and the
   kernel take the rest; the initramfs lives in RAM).
 - The boot ROM tests 1 MiB of SDRAM after every reset (83-93 ms at
-  133.33 MHz); the full 64 MiB test (command `m`) takes about 6-6.7 s.
+  133.33 MHz with the vendor IP, 81 ms on rev110); the full 64 MiB test
+  (command `m`) takes 6.5-6.7 s at stage 1-5 (125 MHz), 5.25 s on rev107
+  and 5.13 s on rev110 (133.33 MHz, timer of the boot ROM).
 
 ### QSPI flash through the SDM mailbox
 
@@ -124,8 +133,9 @@ the interval is rounded down).
 
 With `sdr_ctrl` the DRAM_CLK phase window at 133.33 MHz (boot ROM
 memory test and Linux, 3 runs per point) is -4250 to -8600 ps (at least
-4.35 ns, the same edges as with the previous controller); -6950 ps stays
-the default, the only point with all timing constraints met.
+4.35 ns, the same edges as with the previous controller; measured on
+rev108, the SDRAM I/O paths of rev110 have the same timing); -6950 ps
+stays the default, the only point with all timing constraints met.
 
 ## Own SDR SDRAM controller (stage 10)
 
@@ -136,24 +146,33 @@ attributes. A platform independent command engine (an open row per bank,
 timing counters per bank, CAS latency 2 or 3, all cycle counts derived
 from `CLK_HZ`) sits behind an Avalon-MM slave with pipelined reads and
 linear bursts of up to 16 words; every SDRAM pin register, including the
-32 DQ output enables, is placed in the I/O cells. Comparison with the
-vendor IP of stage 8 (rev107) on rev108, 133.33 MHz:
+32 DQ output enables, is placed in the I/O cells. The Avalon-MM slave
+accepts at most `MAX_RD_BURSTS` read bursts in flight (8 in the final
+design, the default of the component); Platform Designer sizes the
+response and read data FIFOs of the interconnect from it. An
+intermediate build with 4 (rev109) and the final rev110 with 8 gave the
+same results on the board as rev108, the first build with `sdr_ctrl`:
+the CPU has one cache line miss outstanding at a time.
 
-| Item | Vendor IP (rev107) | `sdr_ctrl` (rev108) |
-|---|---|---|
-| Controller ALM / ALUT / FF | 175 / 266 / 280 | 172 / 279 / 350 |
-| Controller + interconnect to the CPU, ALM | 413 | 477 |
-| Whole design, ALM | 8 120 | 8 131 |
-| Setup / hold slack of the system clock [ns] | +0.152 / +0.015 | +0.134 / +0.017 |
-| Boot ROM test of 64 MiB (command `m`) | 5 248 ms | 5 126 ms (-2.3 %) |
-| Jump to OpenSBI -> login prompt | 3.11 s | 2.92 s (-6.1 %) |
-| Linux memset / memcpy | 115.4 / 58.3 MB/s | 126.4 / 63.2 MB/s |
-| Linux sequential / random reads (64-byte lines) | 106.4 / 69.3 MB/s | 110.5 / 76.6 MB/s |
-| `dd` write of 16 MiB | 16.8 MB/s | 18.4 MB/s |
-| Dhrystone / CoreMark | 191.63 DMIPS / 381.66 | the same (loops run from L1) |
+Comparison with the vendor IP of stage 8 (rev107), 133.33 MHz:
 
-Linux ran a memory stress test for 1 h (702 iterations, about 33 GB)
-without errors. The controller alone reaches about 196 MHz out of
+| Item | Vendor IP (rev107) | `sdr_ctrl` (rev108) | `sdr_ctrl`, final (rev110) |
+|---|---|---|---|
+| Controller ALM / ALUT / FF | 175 / 266 / 280 | 172 / 279 / 350 | 170 / 287 / 352 |
+| Controller + interconnect to the CPU, ALM | 413 | 477 | 474 |
+| Whole design, ALM | 8 120 | 8 131 | 8 139 |
+| Setup / hold slack of the system clock [ns] | +0.152 / +0.015 | +0.134 / +0.017 | +0.134 / +0.019 |
+| Boot ROM test of 64 MiB (command `m`) | 5 248 ms | 5 126 ms (-2.3 %) | 5 126 ms |
+| Jump to OpenSBI -> login prompt | 3.11 s | 2.92 s (-6.1 %) | 2.96 s |
+| Linux memset / memcpy | 115.4 / 58.3 MB/s | 126.4 / 63.2 MB/s | 126.4 / 63.2 MB/s |
+| Linux sequential / random reads (64-byte lines) | 106.4 / 69.3 MB/s | 110.5 / 76.6 MB/s | 110.5 / 76.5 MB/s |
+| `dd` write of 16 MiB | 16.8 MB/s | 18.4 MB/s | 18.4 MB/s |
+| Dhrystone / CoreMark | 191.63 DMIPS / 381.66 | the same (loops run from L1) | the same |
+
+Linux ran a memory stress test for 1 h without errors with `sdr_ctrl`
+(702 iterations, about 33 GB, on rev108; 701 iterations with 4 read
+bursts in flight on rev109) and for 15 min on rev110 (176 iterations,
+as on rev108). The controller alone reaches about 196 MHz out of
 context. A separate test design (the controller with a memory test in
 RTL, not part of this repository) ran the SDRAM at 166.67 MHz: phase
 window about 4.6 ns, 64 MiB tests for 1 h (4 060 runs) without errors,
@@ -179,28 +198,33 @@ Whole design, A3CZ135BB18AE7S (45 800 ALM):
 | 6 | rev106 | Mailbox Client + SDM fabric | 8 120 (18 %) | 45 | +0.152 / +0.015 | 141.96 MHz |
 | 6.4 | rev107 | new boot ROM only | 8 120 (18 %) | 45 | +0.152 / +0.015 | 141.96 MHz |
 | 10 | rev108 | own SDRAM controller | 8 131 (18 %) | 45 | +0.134 / +0.017 | 142.84 MHz (core) |
+| 10 | rev110 | final: up to 8 read bursts in flight | 8 139 (18 %) | 45 | +0.134 / +0.019 | 139.02 MHz |
 
 - All builds: one clock domain for the SoC; the only transfers to other
   clocks are the SDRAM I/O paths (`DRAM_CLK`) and, from stage 6, the
   clock crossing inside the mailbox fabric that Quartus adds (internal
   250 MHz oscillator, slack +0.553 / +0.038 ns).
-- The worst paths of the design are SDRAM input paths. The CPU core alone
-  would allow about 147 MHz in this design.
+- The worst paths of the design are SDRAM input paths (+0.134 ns on
+  rev110). The worst path from or to the CPU core has +0.307 ns on rev110
+  (about 139 MHz); earlier builds gave 142 to 147 MHz for the same core,
+  a placement spread of the fitter.
 - The bitstream (`.rbf`) is reproducible from the sources (checked at
   stage 1-5); the `.sof` is not byte identical between builds.
 
-Breakdown of rev107 (`hw/AtumVexii/reports/resources.csv`):
+Breakdown of the final design rev110 (`hw/AtumVexii/reports/resources.csv`;
+ALM / ALUT / FF of rev107 with the vendor SDRAM controller IP in
+brackets for the blocks the controller changes):
 
 | Block | ALM | ALUT | FF | M20K | DSP |
 |---|---|---|---|---|---|
-| whole design | 8 120 | 10 072 | 13 328 | 45 | 2 |
-| VexiiRiscv core (entity only) | 5 162 | 5 934 | 7 800 | 26 | 2 |
-| SocGen netlist (core + CLINT + PLIC + bridges) | 5 853 | 6 798 | 9 456 | 26 | 2 |
-| SDR SDRAM controller (vendor IP; `sdr_ctrl` in rev108: 172 / 279 / 350) | 175 | 266 | 280 | 0 | 0 |
-| Mailbox Client + SDM fabric | 1 224 | 1 580 | 2 260 | 2 | 0 |
-| Platform Designer interconnects | 506 | 903 | 873 | 1 | 0 |
-| 16550 UART | 295 | 422 | 369 | 0 | 0 |
-| boot ROM (32 KiB) | 35 | 40 | 3 | 16 | 0 |
+| whole design | 8 139 | 10 192 | 13 579 | 45 | 2 |
+| VexiiRiscv core (entity only) | 5 128 | 5 928 | 7 816 | 26 | 2 |
+| SocGen netlist (core + CLINT + PLIC + bridges) | 5 822 | 6 794 | 9 530 | 26 | 2 |
+| SDR SDRAM controller `sdr_ctrl` (vendor IP in rev107: 175 / 266 / 280) | 170 | 287 | 352 | 0 | 0 |
+| Mailbox Client + SDM fabric | 1 215 | 1 576 | 2 282 | 2 | 0 |
+| Platform Designer interconnects (rev107: 506 / 903 / 873; FIFOs for pipelined reads) | 576 | 1 017 | 956 | 1 | 0 |
+| 16550 UART | 286 | 418 | 372 | 0 | 0 |
+| boot ROM (32 KiB) | 36 | 38 | 3 | 16 | 0 |
 
 Out of context, the SocGen netlist alone needs 6 060 ALM and reaches
 149.45 MHz (`resources_ooc.csv`). An Agilex ALM holds two adaptive LUTs
@@ -212,7 +236,9 @@ counts (see `hw/AtumVexii/reports/README.md`).
 Bare-metal Dhrystone 2.1 and CoreMark with the methodology of
 [riscv-softcore-bench](https://github.com/warikap/riscv-softcore-bench) (GCC 13.2, `-O2 -march=rv32im_zicsr -mabi=ilp32`,
 Dhrystone with `-fno-inline`, 3 runs after a reset, host stopwatch as a
-cross-check of the cycle counter), rev107 at 133.33 MHz:
+cross-check of the cycle counter), rev110 at 133.33 MHz (126 of 126
+checks of the runner pass; the same scores per MHz as on rev107 and
+rev108):
 
 | Benchmark | Result | Per MHz |
 |---|---|---|
